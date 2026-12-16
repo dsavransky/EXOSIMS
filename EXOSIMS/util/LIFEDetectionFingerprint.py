@@ -1,7 +1,6 @@
 """Physical fingerprints for persistent LIFE detection-time caching."""
 
 import inspect
-import hashlib
 import platform
 import sys
 from functools import lru_cache
@@ -38,10 +37,7 @@ def canonical(value):
         return canonical(value.item())
 
     if isinstance(value, dict):
-        return {
-            str(key): canonical(item)
-            for key, item in value.items()
-        }
+        return {str(key): canonical(item) for key, item in value.items()}
 
     if isinstance(value, (list, tuple)):
         return [canonical(item) for item in value]
@@ -49,9 +45,7 @@ def canonical(value):
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
 
-    raise TypeError(
-        f"Unsupported fingerprint input: {type(value).__name__}"
-    )
+    raise TypeError(f"Unsupported fingerprint input: {type(value).__name__}")
 
 
 @lru_cache(maxsize=None)
@@ -92,11 +86,7 @@ def physical_inputs(comp, tl, sInd, mode):
 
     wavelengths, widths = osys.get_spectral_bins_from_mode(mode)
 
-    context = dict(
-        tl.life_reference_context(
-            tl, sInd, None, None, mode, None
-        )
-    )
+    context = dict(tl.life_reference_context(tl, sInd, None, None, mode, None))
 
     # These hypothetical reference-planet properties are not
     # used in the physical planning population calculation.
@@ -105,20 +95,14 @@ def physical_inputs(comp, tl, sInd, mode):
 
     positions = context["collector_positions"].to_value(u.m)
 
-    nulling = np.linalg.norm(
-        positions[0, 2] - positions[0, 0]
-    )
+    nulling = np.linalg.norm(positions[0, 2] - positions[0, 0])
 
-    imaging = np.linalg.norm(
-        positions[0, 1] - positions[0, 0]
-    )
+    imaging = np.linalg.norm(positions[0, 1] - positions[0, 0])
 
     catalog = getattr(tl, "StarCatalog", None)
     catalog_spec = getattr(catalog, "_outspec", {})
 
-    local_model = mode.get(
-        "LIFE_local_zodi_model", "mennesson"
-    )
+    local_model = mode.get("LIFE_local_zodi_model", "mennesson")
 
     local_arguments = {
         "wavelengths": wavelengths,
@@ -135,15 +119,11 @@ def physical_inputs(comp, tl, sInd, mode):
         local_arguments["absolute_longitude"] = ecliptic.lon
         local_arguments["latitude"] = ecliptic.lat
 
-        external_data["jwst_local_zodi"] = (
-            LIFEDetectionCache.sha256_file(
-                zodi.jwst_local_zodi_path
-            )
+        external_data["jwst_local_zodi"] = LIFEDetectionCache.sha256_file(
+            zodi.jwst_local_zodi_path
         )
 
-    local_spectrum = zodi.get_local_zodi_spectral_radiance(
-        **local_arguments
-    )
+    local_spectrum = zodi.get_local_zodi_spectral_radiance(**local_arguments)
 
     background = osys.get_life_background_configuration(mode)
 
@@ -185,9 +165,7 @@ def physical_inputs(comp, tl, sInd, mode):
         },
         "instrument": {
             "pupil_diameter_m": osys.pupilDiam.to_value(u.m),
-            "collecting_area_m2": (
-                osys.total_collecting_area.to_value(u.m**2)
-            ),
+            "collecting_area_m2": (osys.total_collecting_area.to_value(u.m**2)),
             "wavelengths_um": wavelengths.to_value(u.um),
             "bin_widths_um": widths.to_value(u.um),
             "quantum_efficiency": inst["QE"](wavelengths),
@@ -199,13 +177,9 @@ def physical_inputs(comp, tl, sInd, mode):
         },
         "background": {
             "configuration": background,
-            "local_method": osys.get_life_local_zodi_method(
-                mode, background[0]
-            ),
+            "local_method": osys.get_life_local_zodi_method(mode, background[0]),
             "mode": {
-                key: value
-                for key, value in mode.items()
-                if key.startswith("LIFE_")
+                key: value for key, value in mode.items() if key.startswith("LIFE_")
             },
             "local_spectrum": local_spectrum,
             "external_data": external_data,

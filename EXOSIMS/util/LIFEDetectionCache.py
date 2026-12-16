@@ -21,6 +21,16 @@ class LIFEDetectionCache:
 
     @staticmethod
     def sha256_file(path):
+        """Calculate the SHA-256 checksum of a file.
+
+        Args:
+            path (str or pathlib.Path):
+                Path to the file.
+
+        Returns:
+            str:
+                Hexadecimal SHA-256 checksum.
+        """
         digest = hashlib.sha256()
 
         with Path(path).open("rb") as stream:
@@ -31,6 +41,16 @@ class LIFEDetectionCache:
 
     @classmethod
     def fingerprint(cls, inputs):
+        """Generate a deterministic fingerprint for cache inputs.
+
+        Args:
+            inputs (dict):
+                JSON-compatible inputs defining the detection-time cache.
+
+        Returns:
+            str:
+                SHA-256 fingerprint of the inputs and cache schema version.
+        """
         payload = {
             "schema_version": cls.SCHEMA_VERSION,
             "inputs": inputs,
@@ -47,6 +67,19 @@ class LIFEDetectionCache:
 
     @staticmethod
     def validate(matrix, n_universes):
+        """Validate the format and values of a detection-time matrix.
+
+        Args:
+            matrix (numpy.ndarray):
+                Two-dimensional float64 detection-time matrix in seconds.
+            n_universes (int):
+                Expected number of population universes.
+
+        Raises:
+            ValueError:
+                If the matrix has an invalid format or contains values
+                other than positive finite times or positive infinity.
+        """
         if (
             matrix.dtype != np.dtype("float64")
             or matrix.ndim != 2
@@ -54,10 +87,7 @@ class LIFEDetectionCache:
         ):
             raise ValueError("Invalid detection-time matrix format.")
 
-        valid = (
-            (np.isfinite(matrix) & (matrix > 0))
-            | np.isposinf(matrix)
-        )
+        valid = (np.isfinite(matrix) & (matrix > 0)) | np.isposinf(matrix)
 
         if not np.all(valid):
             raise ValueError("Invalid detection-time values.")
@@ -70,9 +100,7 @@ class LIFEDetectionCache:
         if not entry.exists():
             return None
 
-        metadata = json.loads(
-            (entry / "metadata.json").read_text()
-        )
+        metadata = json.loads((entry / "metadata.json").read_text())
 
         if metadata["fingerprint"] != key:
             raise ValueError("Cache fingerprint mismatch.")
@@ -111,10 +139,12 @@ class LIFEDetectionCache:
 
             return existing
 
-        temporary = Path(tempfile.mkdtemp(
-            prefix=".life-cache-",
-            dir=self.directory,
-        ))
+        temporary = Path(
+            tempfile.mkdtemp(
+                prefix=".life-cache-",
+                dir=self.directory,
+            )
+        )
 
         try:
             path = temporary / "times.npy"

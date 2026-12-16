@@ -749,9 +749,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             exact_joint_probability,
         )
 
-        sim = LIFESurveySimulation.__new__(
-            LIFESurveySimulation
-        )
+        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
 
         mode = {
             "timeMultiplier": 1.0,
@@ -772,11 +770,13 @@ class TestLIFESurveySimulation(unittest.TestCase):
             intCutoff=10.0 * u.day,
         )
 
-        thresholds = np.array([
-            [1, 1, np.inf, np.inf],
-            [1, 1, np.inf, np.inf],
-            [np.inf, np.inf, 1, 1],
-        ])
+        thresholds = np.array(
+            [
+                [1, 1, np.inf, np.inf],
+                [1, 1, np.inf, np.inf],
+                [np.inf, np.inf, 1, 1],
+            ]
+        )
 
         allocation = sim.initialize_life_bilp(
             2.0 * u.day,
@@ -785,9 +785,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             thresholds=thresholds,
         ).to_value(u.day)
 
-        self.assertEqual(
-            np.count_nonzero(allocation), 2
-        )
+        self.assertEqual(np.count_nonzero(allocation), 2)
 
         self.assertEqual(allocation[2], 1.0)
 
@@ -804,9 +802,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             exact_joint_probability,
         )
 
-        sim = LIFESurveySimulation.__new__(
-            LIFESurveySimulation
-        )
+        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
 
         mode = {
             "timeMultiplier": 1.0,
@@ -828,17 +824,17 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         sim.Completeness = Mock()
 
-        thresholds = np.array([
-            [1.0, np.inf],
-            [np.inf, 1.0],
-            [1.0, 1.0],
-        ])
+        thresholds = np.array(
+            [
+                [1.0, np.inf],
+                [np.inf, 1.0],
+                [1.0, 1.0],
+            ]
+        )
 
         initial = np.array([0.9, 1.0, 0.0]) * u.day
 
-        sim.initialize_life_slsqp = Mock(
-            return_value=initial
-        )
+        sim.initialize_life_slsqp = Mock(return_value=initial)
 
         allocation = sim.optimize_life_expected_yield(
             2.2 * u.day,
@@ -848,16 +844,12 @@ class TestLIFESurveySimulation(unittest.TestCase):
             thresholds=thresholds,
         ).to_value(u.day)
 
-        self.assertLessEqual(
-            allocation.sum(), 2.2 + 1e-10
-        )
+        self.assertLessEqual(allocation.sum(), 2.2 + 1e-10)
 
         self.assertEqual(allocation[2], 0.0)
 
         self.assertEqual(
-            exact_joint_probability(
-                allocation, thresholds
-            ),
+            exact_joint_probability(allocation, thresholds),
             1.0,
         )
 
@@ -989,9 +981,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         survey.koTimes = tk.missionStart + grid * u.day
 
-        survey.koMaps["nuller"] = np.ones(
-            (4, grid.size), dtype=bool
-        )
+        survey.koMaps["nuller"] = np.ones((4, grid.size), dtype=bool)
 
         matrices = [
             np.array([[1], [1], [np.inf], [np.inf]]) * u.day,
@@ -1019,9 +1009,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 config = survey._life_lookahead_config
 
-                action = survey._life_lookahead_search(
-                    0.0, frozenset()
-                )
+                action = survey._life_lookahead_search(0.0, frozenset())
 
                 self.assertEqual(action[0], 0)
 
@@ -1029,9 +1017,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 self.assertFalse(np.any(config["covered"]))
                 self.assertFalse(np.any(survey.starVisits))
 
-                _, sInd, exposure, _ = survey.next_target(
-                    None, mode
-                )
+                _, sInd, exposure, _ = survey.next_target(None, mode)
 
                 self.assertEqual(sInd, 0)
 
@@ -1055,17 +1041,13 @@ class TestLIFESurveySimulation(unittest.TestCase):
                     {2},
                 )
 
-                _, sInd, exposure, _ = survey.next_target(
-                    0, mode
-                )
+                _, sInd, exposure, _ = survey.next_target(0, mode)
 
                 self.assertEqual(sInd, 2)
 
                 self.assertTrue(np.all(config["covered"]))
 
-                epoch, actions = survey._life_future_actions(
-                    2.0, frozenset({0, 2})
-                )
+                epoch, actions = survey._life_future_actions(2.0, frozenset({0, 2}))
 
                 self.assertIsNone(epoch)
                 self.assertEqual(actions, [])
@@ -1077,9 +1059,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             refine_probability_allocation,
         )
 
-        sim = LIFESurveySimulation.__new__(
-            LIFESurveySimulation
-        )
+        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
 
         mode = {
             "timeMultiplier": 1.0,
@@ -1102,39 +1082,32 @@ class TestLIFESurveySimulation(unittest.TestCase):
         sim.Completeness = Mock()
         sim.Completeness._continuous_completeness_config = None
 
-        thresholds = np.array([
-            [1.0, np.inf],
-            [np.inf, 1.0],
-        ])
+        thresholds = np.array(
+            [
+                [1.0, np.inf],
+                [np.inf, 1.0],
+            ]
+        )
 
         initial = np.array([1.0, 1.0]) * u.day
 
         weights = np.array([2.0, 1.0])
 
-        def statistics(
-            intTimes, TL, sInds, mode, *, continuous
-        ):
+        def statistics(intTimes, TL, sInds, mode, *, continuous):
             days = intTimes.to_value(u.day)
             w = weights[sInds]
 
             if continuous:
                 expected = w * days
             else:
-                expected = (
-                    0.5 * (days >= 1.0)
-                    + 0.5
-                    * (sInds == 0)
-                    * (days >= 1.8)
-                )
+                expected = 0.5 * (days >= 1.0) + 0.5 * (sInds == 0) * (days >= 1.8)
 
             return {
                 "expected_detections": expected,
                 "d_expected_detections_dt": w / u.day,
             }
 
-        sim.Completeness.get_ppop_detection_statistics.side_effect = (
-            statistics
-        )
+        sim.Completeness.get_ppop_detection_statistics.side_effect = statistics
 
         allocation = refine_probability_allocation(
             sim,
@@ -1152,16 +1125,11 @@ class TestLIFESurveySimulation(unittest.TestCase):
         )
 
         self.assertEqual(
-            exact_joint_probability(
-                allocation, thresholds
-            ),
+            exact_joint_probability(allocation, thresholds),
             1.0,
         )
 
-        charged = (
-            allocation.sum()
-            + 0.1 * np.count_nonzero(allocation)
-        )
+        charged = allocation.sum() + 0.1 * np.count_nonzero(allocation)
 
         self.assertLessEqual(charged, 3.2 + 1e-9)
 
@@ -1181,21 +1149,13 @@ class TestLIFESurveySimulation(unittest.TestCase):
             "accepted",
         )
 
-        self.assertAlmostEqual(
-            diagnostics["initial_probability"], 1.0
-        )
+        self.assertAlmostEqual(diagnostics["initial_probability"], 1.0)
 
-        self.assertAlmostEqual(
-            diagnostics["candidate_probability"], 1.0
-        )
+        self.assertAlmostEqual(diagnostics["candidate_probability"], 1.0)
 
-        self.assertAlmostEqual(
-            diagnostics["initial_expected_yield"], 1.0
-        )
+        self.assertAlmostEqual(diagnostics["initial_expected_yield"], 1.0)
 
-        self.assertAlmostEqual(
-            diagnostics["candidate_expected_yield"], 1.5
-        )
+        self.assertAlmostEqual(diagnostics["candidate_expected_yield"], 1.5)
 
         unchanged = refine_probability_allocation(
             sim,
@@ -1263,20 +1223,14 @@ class TestLIFESurveySimulation(unittest.TestCase):
             policy="slsqp",
             slsqp_static_opt_times=False,
             slsqp_n_bins=400,
-            slsqp_warm_allocation=np.array([
-                1.0, 0.5, 1.0, 0.0
-            ]),
-            slsqp_eligible=np.array([
-                True, True, True, False
-            ]),
+            slsqp_warm_allocation=np.array([1.0, 0.5, 1.0, 0.0]),
+            slsqp_eligible=np.array([True, True, True, False]),
             slsqp_random_seed=42,
         )
 
         config["covered"][:] = [True, False]
 
-        def mock_refine(
-            sim, budget, mode, initial, **kwargs
-        ):
+        def mock_refine(sim, budget, mode, initial, **kwargs):
             return initial.copy()
 
         with patch(
@@ -1285,9 +1239,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
         ) as optimizer:
 
             # A future probability improvement remains feasible.
-            action = survey._life_lookahead_search(
-                0.0, frozenset({0})
-            )
+            action = survey._life_lookahead_search(0.0, frozenset({0}))
 
             self.assertIsNone(action)
 
@@ -1299,9 +1251,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             # Probability saturation permits expected-yield optimization.
             config["covered"][:] = True
 
-            action = survey._life_lookahead_search(
-                3.5, frozenset({0, 2})
-            )
+            action = survey._life_lookahead_search(3.5, frozenset({0, 2}))
 
             self.assertIsNotNone(action)
             self.assertEqual(action[0], 1)
@@ -1316,11 +1266,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             self.assertEqual(config["objective"], "P")
 
             # Termination is valid after exhausting productive targets.
-            self.assertIsNone(
-                survey._life_lookahead_search(
-                    4.25, frozenset({0, 1, 2})
-                )
-            )
+            self.assertIsNone(survey._life_lookahead_search(4.25, frozenset({0, 1, 2})))
 
     def test_life_lookahead_expected_yield_fallback(self):
         """Preserve probability priority and continue with expected yield."""
@@ -1366,27 +1312,17 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 config["covered"][:] = [True, False]
 
                 # Probability remains improvable at a future epoch.
-                self.assertIsNone(
-                    survey._life_lookahead_search(
-                        0.0, frozenset({0})
-                    )
-                )
+                self.assertIsNone(survey._life_lookahead_search(0.0, frozenset({0})))
 
-                epoch, actions = survey._life_future_actions(
-                    0.0, frozenset({0})
-                )
+                epoch, actions = survey._life_future_actions(0.0, frozenset({0}))
 
                 self.assertGreater(epoch, 0.0)
-                self.assertEqual(
-                    {action[0] for action in actions}, {2}
-                )
+                self.assertEqual({action[0] for action in actions}, {2})
 
                 # Once all universes are covered, continue with E.
                 config["covered"][:] = True
 
-                action = survey._life_lookahead_search(
-                    3.5, frozenset({0, 2})
-                )
+                action = survey._life_lookahead_search(3.5, frozenset({0, 2}))
 
                 self.assertIsNotNone(action)
                 self.assertEqual(action[0], 1)
@@ -1397,9 +1333,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 # No remaining productive targets.
                 self.assertIsNone(
-                    survey._life_lookahead_search(
-                        4.25, frozenset({0, 1, 2})
-                    )
+                    survey._life_lookahead_search(4.25, frozenset({0, 1, 2}))
                 )
 
     def test_life_lookahead_closing_visibility_window(self):
@@ -1508,6 +1442,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
             ("ayo", 1, "E"),
             ("ayo", 1, "P"),
             ("random", 1, "E"),
+            ("linearj", 2, "E"),
+            ("linearj", 2, "P"),
             ("lifesimft_greedy", 1, "E"),
             ("lifesimft_greedy", 1, "P"),
             ("lifesimft_greedy_window", 1, "E"),
@@ -1519,14 +1455,12 @@ class TestLIFESurveySimulation(unittest.TestCase):
         )
 
         for policy, depth, objective in configurations:
-            with self.subTest(
-                policy=policy, depth=depth, objective=objective
-            ):
+            with self.subTest(policy=policy, depth=depth, objective=objective):
                 survey = LIFESurveySimulation(**deepcopy(specs))
 
                 tl = survey.TargetList
 
-                if policy in ("greedy", "random", "slsqp", "slsqp_window"):
+                if policy in ("greedy", "random", "slsqp", "slsqp_window", "linearj"):
                     for sInd in range(tl.nStars):
                         matrix = survey.Completeness.get_ppop_detection_times(
                             tl,
@@ -1546,6 +1480,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
                     random_seed=42,
                     n_bins=400,
                     objective=objective,
+                    linearj_depth=depth if policy == "linearj" else 2,
                 )
 
                 self.assertEqual(
@@ -1561,16 +1496,12 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 survey.run_sim()
 
                 if policy in ("lifesimft_greedy_window", "ayo_window", "slsqp_window"):
-                    visits = survey._life_lookahead_config[
-                        "windowed_visits"
-                    ]
+                    visits = survey._life_lookahead_config["windowed_visits"]
 
                     self.assertEqual(len(survey.DRM), len(visits))
 
                     for drm, visit in zip(survey.DRM, visits):
-                        self.assertEqual(
-                            drm["star_ind"], visit.star
-                        )
+                        self.assertEqual(drm["star_ind"], visit.star)
 
                         self.assertAlmostEqual(
                             drm["arrival_time"].to_value(u.day),
@@ -1700,9 +1631,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         initial = np.array([1.0, 0.5, 0.0, 0.0]) * u.day
 
-        survey.optimize_life_expected_yield = Mock(
-            return_value=initial
-        )
+        survey.optimize_life_expected_yield = Mock(return_value=initial)
 
         with patch(
             "EXOSIMS.util.LIFEScheduling.refine_probability_allocation",
@@ -1723,9 +1652,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
         tk.currentTimeNorm = 1.0 * u.day
         tk.currentTimeAbs = tk.missionStart + 1.0 * u.day
 
-        def mock_refine(
-            sim, budget, mode, initial, **kwargs
-        ):
+        def mock_refine(sim, budget, mode, initial, **kwargs):
             return initial.copy()
 
         with patch(
@@ -1733,11 +1660,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             side_effect=mock_refine,
         ):
             # Wait for an excluded target that improves probability.
-            self.assertIsNone(
-                survey._life_lookahead_search(
-                    1.0, frozenset({0})
-                )
-            )
+            self.assertIsNone(survey._life_lookahead_search(1.0, frozenset({0})))
 
             epoch, actions, recovered = slsqp_recovery_actions(
                 survey, 1.0, frozenset({0})
@@ -1765,9 +1688,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             tk.currentTimeNorm = epoch * u.day
             tk.currentTimeAbs = tk.missionStart + epoch * u.day
 
-            _, sInd, exposure, _ = survey.next_target(
-                None, mode
-            )
+            _, sInd, exposure, _ = survey.next_target(None, mode)
 
             self.assertEqual(sInd, 2)
             self.assertTrue(np.all(config["covered"]))
@@ -1778,9 +1699,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             tk.currentTimeNorm = 3.5 * u.day
             tk.currentTimeAbs = tk.missionStart + 3.5 * u.day
 
-            _, sInd, exposure, _ = survey.next_target(
-                2, mode
-            )
+            _, sInd, exposure, _ = survey.next_target(2, mode)
 
             self.assertEqual(sInd, 1)
             self.assertEqual(len(config["recovery_visits"]), 1)
@@ -1789,17 +1708,13 @@ class TestLIFESurveySimulation(unittest.TestCase):
             tk.currentTimeNorm = 4.25 * u.day
             tk.currentTimeAbs = tk.missionStart + 4.25 * u.day
 
-            _, sInd, exposure, _ = survey.next_target(
-                1, mode
-            )
+            _, sInd, exposure, _ = survey.next_target(1, mode)
 
             self.assertEqual(sInd, 3)
             self.assertEqual(len(config["recovery_visits"]), 2)
 
             self.assertIsNone(
-                survey._life_lookahead_search(
-                    4.75, frozenset({0, 1, 2, 3})
-                )
+                survey._life_lookahead_search(4.75, frozenset({0, 1, 2, 3}))
             )
 
         np.testing.assert_array_equal(
@@ -1833,13 +1748,9 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         survey.koMaps["nuller"] = visible
 
-        survey.TargetList.Name = np.array([
-            "0", "1", "2", "3"
-        ])
+        survey.TargetList.Name = np.array(["0", "1", "2", "3"])
 
-        survey.Completeness.PlanetPopulation = SimpleNamespace(
-            get_ppop_star_id=int
-        )
+        survey.Completeness.PlanetPopulation = SimpleNamespace(get_ppop_star_id=int)
 
         matrices = [
             np.array([[1.0], [np.inf]]) * u.day,
@@ -1869,11 +1780,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         # Star 1 is immediately available but adds no P.
         # Star 2 becomes available later and improves P.
-        self.assertIsNone(
-            survey._life_lookahead_search(
-                1.0, frozenset({0})
-            )
-        )
+        self.assertIsNone(survey._life_lookahead_search(1.0, frozenset({0})))
 
         epoch, actions, recovered = static_probability_actions(
             survey, 1.0, frozenset({0})
@@ -1893,9 +1800,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
         # must be observed for expected yield.
         config["covered"][:] = True
 
-        action = survey._life_lookahead_search(
-            3.5, frozenset({0, 2})
-        )
+        action = survey._life_lookahead_search(3.5, frozenset({0, 2}))
 
         self.assertIsNotNone(action)
         self.assertEqual(action[0], 1)
@@ -1908,11 +1813,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             allocation,
         )
 
-        self.assertIsNone(
-            survey._life_lookahead_search(
-                4.25, frozenset({0, 1, 2})
-            )
-        )
+        self.assertIsNone(survey._life_lookahead_search(4.25, frozenset({0, 1, 2})))
 
     def test_life_chronological_recovery(self):
         """Recover productive unvisited targets after allocation failure."""
@@ -1942,13 +1843,9 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         survey.koMaps["nuller"] = visible
 
-        survey.TargetList.Name = np.array([
-            "0", "1", "2", "3"
-        ])
+        survey.TargetList.Name = np.array(["0", "1", "2", "3"])
 
-        survey.Completeness.PlanetPopulation = SimpleNamespace(
-            get_ppop_star_id=int
-        )
+        survey.Completeness.PlanetPopulation = SimpleNamespace(get_ppop_star_id=int)
 
         matrices = [
             np.array([[1.0], [np.inf]]) * u.day,
@@ -1970,11 +1867,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 objective="P",
             )
 
-            self.assertIsNone(
-                survey._life_lookahead_search(
-                    0.0, frozenset()
-                )
-            )
+            self.assertIsNone(survey._life_lookahead_search(0.0, frozenset()))
 
             survey.configure_life_chronological_policy(
                 policy="lifesimft_greedy",
@@ -1985,17 +1878,13 @@ class TestLIFESurveySimulation(unittest.TestCase):
         config = survey._life_lookahead_config
 
         # Recover an unallocated target.
-        action = survey._life_lookahead_search(
-            0.0, frozenset()
-        )
+        action = survey._life_lookahead_search(0.0, frozenset())
 
         self.assertIsNotNone(action)
         self.assertEqual(action[0], 1)
         self.assertAlmostEqual(action[1], 0.5)
 
-        _, sInd, exposure, _ = survey.next_target(
-            None, mode
-        )
+        _, sInd, exposure, _ = survey.next_target(None, mode)
 
         self.assertEqual(sInd, 1)
 
@@ -2004,26 +1893,21 @@ class TestLIFESurveySimulation(unittest.TestCase):
             [True, False],
         )
 
-        self.assertEqual(
-            len(config["recovery_visits"]), 1
-        )
+        self.assertEqual(len(config["recovery_visits"]), 1)
 
         # Preserve future probability opportunities.
         epoch, actions = recovery_future_actions(
-            survey, exposure.to_value(u.day),
+            survey,
+            exposure.to_value(u.day),
             frozenset({1}),
         )
 
         self.assertGreater(epoch, 2.0)
 
-        self.assertEqual(
-            {action[0] for action in actions}, {2}
-        )
+        self.assertEqual({action[0] for action in actions}, {2})
 
         # Terminate when no productive target remains.
-        epoch, actions = recovery_future_actions(
-            survey, 4.0, frozenset({0, 1, 2})
-        )
+        epoch, actions = recovery_future_actions(survey, 4.0, frozenset({0, 1, 2}))
 
         self.assertIsNone(epoch)
         self.assertEqual(actions, [])
@@ -2050,15 +1934,11 @@ class TestLIFESurveySimulation(unittest.TestCase):
         grid = np.array([0.0, 1.0, 2.1])
         survey.koTimes = tk.missionStart + grid * u.day
 
-        survey.koMaps["nuller"] = np.ones(
-            (4, grid.size), dtype=bool
-        )
+        survey.koMaps["nuller"] = np.ones((4, grid.size), dtype=bool)
 
         survey.TargetList.Name = np.array(["0", "1", "2", "3"])
 
-        survey.Completeness.PlanetPopulation = SimpleNamespace(
-            get_ppop_star_id=int
-        )
+        survey.Completeness.PlanetPopulation = SimpleNamespace(get_ppop_star_id=int)
 
         matrices = [
             np.array([[1], [1], [np.inf], [np.inf]]) * u.day,
@@ -2090,9 +1970,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
                     expected,
                 )
 
-                self.assertLessEqual(
-                    allocation.sum(), 2.1
-                )
+                self.assertLessEqual(allocation.sum(), 2.1)
 
                 action = survey._life_lookahead_search(
                     0.0,
@@ -2101,9 +1979,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 self.assertIn(action[0], expected)
 
-                self.assertAlmostEqual(
-                    action[1], allocation[action[0]]
-                )
+                self.assertAlmostEqual(action[1], allocation[action[0]])
 
     def test_life_greedy_differs_from_lookahead_one(self):
         """Distinguish completeness and yield-efficiency policies."""
@@ -2218,9 +2094,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
             self.assertAlmostEqual(
                 action[1],
-                survey.TargetList.int_tmin[
-                    expected_star
-                ].to_value(u.day),
+                survey.TargetList.int_tmin[expected_star].to_value(u.day),
             )
 
             if _ == 0:
@@ -3332,7 +3206,9 @@ class TestLIFESurveySimulation(unittest.TestCase):
         np.testing.assert_allclose(adaptive["snr"], manual["snr"], rtol=1e-12, atol=0)
         np.testing.assert_allclose(
             adaptive["required_integration_time"].to_value(u.s),
-            manual["required_integration_time"].to_value(u.s), rtol=1e-12, atol=0
+            manual["required_integration_time"].to_value(u.s),
+            rtol=1e-12,
+            atol=0,
         )
         TL._life_target_baseline_config = None
 

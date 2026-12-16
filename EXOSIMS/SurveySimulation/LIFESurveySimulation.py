@@ -498,13 +498,11 @@ class LIFESurveySimulation(SurveySimulation):
                 and not config.get("slsqp_static_opt_times", True)
                 and "recovery_options" in config
             ):
-                epoch, actions, _ = (
-                    scheduling.slsqp_recovery_actions(
-                        self,
-                        now,
-                        visited,
-                        commit=False,
-                    )
+                epoch, actions, _ = scheduling.slsqp_recovery_actions(
+                    self,
+                    now,
+                    visited,
+                    commit=False,
                 )
 
                 if not actions or epoch <= now:
@@ -512,44 +510,28 @@ class LIFESurveySimulation(SurveySimulation):
 
                 return TK.allocate_time(
                     (epoch - now) * u.day,
-                    addExoplanetObsTime=(
-                        self.defaultAddExoplanetObsTime
-                    ),
+                    addExoplanetObsTime=(self.defaultAddExoplanetObsTime),
                 )
 
             policy = config.get("policy")
 
             if policy in scheduling.WINDOWED_POLICIES:
-                visit = scheduling.next_windowed_visit(
-                    config, visited
-                )
+                visit = scheduling.next_windowed_visit(config, visited)
 
                 if visit is None or visit.departure <= now:
                     return False
 
                 return TK.allocate_time(
                     (visit.departure - now) * u.day,
-                    addExoplanetObsTime=(
-                        self.defaultAddExoplanetObsTime
-                    ),
+                    addExoplanetObsTime=(self.defaultAddExoplanetObsTime),
                 )
 
-            if (
-                config["objective"] == "P"
-                and (
-                    policy in ("ayo", "lifesimft_greedy")
-                    or (
-                        policy == "slsqp"
-                        and config.get(
-                            "slsqp_static_opt_times", True
-                        )
-                    )
-                )
+            if config["objective"] == "P" and (
+                policy in ("ayo", "lifesimft_greedy")
+                or (policy == "slsqp" and config.get("slsqp_static_opt_times", True))
             ):
-                epoch, actions, _ = (
-                    scheduling.static_probability_actions(
-                        self, now, visited
-                    )
+                epoch, actions, _ = scheduling.static_probability_actions(
+                    self, now, visited
                 )
 
                 if not actions or epoch <= now:
@@ -557,9 +539,7 @@ class LIFESurveySimulation(SurveySimulation):
 
                 return TK.allocate_time(
                     (epoch - now) * u.day,
-                    addExoplanetObsTime=(
-                        self.defaultAddExoplanetObsTime
-                    ),
+                    addExoplanetObsTime=(self.defaultAddExoplanetObsTime),
                 )
 
             epoch, actions = self._life_future_actions(
@@ -567,16 +547,15 @@ class LIFESurveySimulation(SurveySimulation):
                 visited,
             )
 
-            dynamic_slsqp = (
-                policy == "slsqp"
-                and not config.get("slsqp_static_opt_times", True)
+            dynamic_slsqp = policy == "slsqp" and not config.get(
+                "slsqp_static_opt_times", True
             )
 
             if (
                 not actions
                 and config.get("objective") == "P"
                 and (
-                    policy == "lookahead"
+                    policy in ("lookahead", "linearj")
                     or (
                         dynamic_slsqp
                         and not scheduling.slsqp_probability_gain_possible(
@@ -592,9 +571,7 @@ class LIFESurveySimulation(SurveySimulation):
                 )
 
             if not actions and "recovery_options" in config:
-                epoch, actions = scheduling.recovery_future_actions(
-                    self, now, visited
-                )
+                epoch, actions = scheduling.recovery_future_actions(self, now, visited)
 
             if not actions or epoch <= now:
                 return False
@@ -731,6 +708,15 @@ class LIFESurveySimulation(SurveySimulation):
                 Total available observing time, including overhead.
             mode (dict):
                 LIFE reference detection observing mode.
+            objective (str):
+                Mission objective, expected yield ("E") or detection
+                probability ("P").
+            thresholds (numpy.ndarray or None):
+                First-detection time thresholds in days for the
+                probability objective.
+            reference_times (astropy.units.Quantity or None):
+                Reference integration times for all targets. Defaults
+                to TargetList.int_tmin.
 
         Returns:
             astropy.units.Quantity:
@@ -753,11 +739,16 @@ class LIFESurveySimulation(SurveySimulation):
             reference_times=reference_times,
         )
 
-    def initialize_life_slsqp(self, budget, mode, n_bins=400, objective="E",
-                              thresholds=None):
+    def initialize_life_slsqp(
+        self, budget, mode, n_bins=400, objective="E", thresholds=None
+    ):
         """Choose the better of upstream-style fixed-time and fixed-epsilon seeds."""
         return scheduling.initialize_life_slsqp(
-            self, budget, mode, n_bins=n_bins, objective=objective,
+            self,
+            budget,
+            mode,
+            n_bins=n_bins,
+            objective=objective,
             thresholds=thresholds,
         )
 
@@ -786,7 +777,10 @@ class LIFESurveySimulation(SurveySimulation):
             Zero-time targets are retained in the gradient.
         """
         return scheduling.life_expected_yield_objective(
-            self, t, sInds, mode,
+            self,
+            t,
+            sInds,
+            mode,
         )
 
     def optimize_life_expected_yield(
@@ -806,6 +800,12 @@ class LIFESurveySimulation(SurveySimulation):
                 LIFE reference detection observing mode.
             n_bins (int):
                 Number of time intervals for continuous completeness.
+            objective (str):
+                Mission objective, expected yield ("E") or detection
+                probability ("P").
+            thresholds (numpy.ndarray or None):
+                First-detection time thresholds in days for the
+                probability objective.
 
         Returns:
             astropy.units.Quantity:
@@ -840,14 +840,30 @@ class LIFESurveySimulation(SurveySimulation):
         objective="E",
         slsqp_static_opt_times=False,
         recover_unused_time=False,
+        linearj_depth=2,
     ):
         """Configure a chronological LIFE scheduling policy.
 
-        Greedy and randomized scheduling use fixed reference
-        integration times. Allocation-based policies initialize
-        exposure allocations and apply visibility filtering.
+        Greedy, randomized and LinearJ scheduling use fixed
+        reference integration times. Allocation-based policies
+        initialize exposure allocations and apply visibility
+        filtering.
+
         SLSQP reoptimizes dynamically by default using fixed-reference
         planning physics; set slsqp_static_opt_times=True for static mode.
+
+        LinearJ uses cumulative transition rewards over a configurable
+        number of hypothetical observations. The linearj_depth
+        parameter defaults to two, matching the two-transition
+        search of upstream EXOSIMS linearJScheduler_det_only.
+
+        LinearJ supports expected yield (E) and joint detection
+        probability (P). Future visibility is not propagated
+        through hypothetical transitions, but every executed
+        observation must satisfy the native keepout constraints.
+
+        The depth and beam_width parameters control the separate
+        Lookahead policy and do not affect LinearJ.
         """
         return scheduling.configure_life_chronological_policy(
             self,
@@ -859,6 +875,7 @@ class LIFESurveySimulation(SurveySimulation):
             objective=objective,
             slsqp_static_opt_times=slsqp_static_opt_times,
             recover_unused_time=recover_unused_time,
+            linearj_depth=linearj_depth,
         )
 
     def configure_life_lookahead(self, depth=1, beam_width=8):
@@ -934,8 +951,7 @@ class LIFESurveySimulation(SurveySimulation):
             endpoint = TK.missionStart + np.array([mission_end]) * u.day
 
             systems = {
-                m["syst"]["name"]: m["syst"]
-                for m in self.OpticalSystem.observingModes
+                m["syst"]["name"]: m["syst"] for m in self.OpticalSystem.observingModes
             }
 
             names = list(self.koMaps)
@@ -974,9 +990,7 @@ class LIFESurveySimulation(SurveySimulation):
                 )
 
             self.koTimes = Time(
-                np.concatenate(
-                    (self.koTimes.tai.mjd, endpoint.tai.mjd)
-                ),
+                np.concatenate((self.koTimes.tai.mjd, endpoint.tai.mjd)),
                 format="mjd",
                 scale="tai",
             )
@@ -1126,7 +1140,8 @@ class LIFESurveySimulation(SurveySimulation):
                         uncovered,
                         times[:n],
                         side="right",
-                    ) / covered.size
+                    )
+                    / covered.size
                 )
 
                 if candidate_rewards[-1] == 0:
@@ -1137,11 +1152,13 @@ class LIFESurveySimulation(SurveySimulation):
                 )
 
                 # Do not extend exposure beyond P saturation.
-                best_reward = int(np.searchsorted(
-                    candidate_rewards,
-                    candidate_rewards[-1],
-                    side="left",
-                ))
+                best_reward = int(
+                    np.searchsorted(
+                        candidate_rewards,
+                        candidate_rewards[-1],
+                        side="left",
+                    )
+                )
 
             best_rate = int(np.argmax(candidate_rates))
 
@@ -1163,14 +1180,13 @@ class LIFESurveySimulation(SurveySimulation):
 
         return actions
 
-    def _life_future_actions(
-        self, now, visited, covered=None, *, expected_yield=False
-    ):
+    def _life_future_actions(self, now, visited, covered=None, *, expected_yield=False):
         """Find the next feasible epoch, including forced waiting."""
         config = self._life_lookahead_config
 
-        if (config.get("policy") == "slsqp"
-                and not config.get("slsqp_static_opt_times", True)):
+        if config.get("policy") == "slsqp" and not config.get(
+            "slsqp_static_opt_times", True
+        ):
             return scheduling.slsqp_future_actions(
                 self,
                 now,
@@ -1200,11 +1216,7 @@ class LIFESurveySimulation(SurveySimulation):
                 i not in visited
                 and option[0].size > 0
                 and np.any(
-                    ~covered
-                    & (
-                        config["coverage_thresholds"][i]
-                        <= option[0][-1]
-                    )
+                    ~covered & (config["coverage_thresholds"][i] <= option[0][-1])
                 )
                 for i, option in enumerate(config["options"])
             ):
@@ -1238,7 +1250,9 @@ class LIFESurveySimulation(SurveySimulation):
     def _life_lookahead_search(self, now, visited):
         """Return the first action of a bounded lookahead search."""
         return scheduling._life_lookahead_search(
-            self, now, visited,
+            self,
+            now,
+            visited,
         )
 
     def _next_life_lookahead_target(self, mode):
@@ -1303,9 +1317,7 @@ class LIFESurveySimulation(SurveySimulation):
             raise RuntimeError("Lookahead failed the native keepout check.")
 
         if "covered" in config:
-            config["covered"] |= (
-                config["coverage_thresholds"][sInd] <= exposure
-            )
+            config["covered"] |= config["coverage_thresholds"][sInd] <= exposure
 
         if "recovery_covered" in config:
             config["recovery_covered"] |= (
@@ -1313,9 +1325,7 @@ class LIFESurveySimulation(SurveySimulation):
             )
 
         if config.get("recovery_active", False):
-            config["recovery_visits"].append(
-                (int(sInd), float(exposure))
-            )
+            config["recovery_visits"].append((int(sInd), float(exposure)))
 
         self.starVisits[sInd] += 1
 

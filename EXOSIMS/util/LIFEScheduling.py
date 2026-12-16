@@ -8,10 +8,10 @@ import numpy as np
 from ortools.linear_solver import pywraplp
 from scipy.optimize import minimize, minimize_scalar
 
-
 # ============================================================
 # Shared mission-wide detection objectives
 # ============================================================
+
 
 def mission_reward(counts, objective="E", covered=None):
     """Return exact mission reward or marginal reward.
@@ -28,10 +28,7 @@ def mission_reward(counts, objective="E", covered=None):
     if (
         counts.ndim != 1
         or counts.size == 0
-        or not (
-            np.issubdtype(counts.dtype, np.integer)
-            or counts.dtype == np.bool_
-        )
+        or not (np.issubdtype(counts.dtype, np.integer) or counts.dtype == np.bool_)
         or np.any(counts < 0)
     ):
         raise ValueError("Invalid per-universe detection counts.")
@@ -135,8 +132,7 @@ def smooth_joint_probability(t, thresholds, width):
     )
 
     x = np.clip(
-        (t[:, None] - safe + half_width)
-        / (2.0 * half_width),
+        (t[:, None] - safe + half_width) / (2.0 * half_width),
         0.0,
         1.0,
     )
@@ -165,13 +161,9 @@ def smooth_joint_probability(t, thresholds, width):
     suffix = np.ones_like(survival)
 
     if n > 1:
-        prefix[1:] = np.cumprod(
-            survival[:-1], axis=0
-        )
+        prefix[1:] = np.cumprod(survival[:-1], axis=0)
 
-        suffix[:-1] = np.cumprod(
-            survival[:0:-1], axis=0
-        )[::-1]
+        suffix[:-1] = np.cumprod(survival[:0:-1], axis=0)[::-1]
 
     others = prefix * suffix
 
@@ -185,6 +177,7 @@ def smooth_joint_probability(t, thresholds, width):
 # ============================================================
 # LIFEsimFT Greedy - E/P allocation
 # ============================================================
+
 
 def allocate_greedy(
     matrices,
@@ -257,9 +250,7 @@ def allocate_greedy(
         if matrix.shape[0] != n_universes:
             raise ValueError("Planning universes are not aligned.")
 
-        finite = matrix[
-            np.isfinite(matrix) & (matrix <= cutoff)
-        ]
+        finite = matrix[np.isfinite(matrix) & (matrix <= cutoff)]
 
         times, counts = np.unique(finite, return_counts=True)
 
@@ -271,10 +262,7 @@ def allocate_greedy(
     covered = np.zeros(n_universes, dtype=bool)
 
     while True:
-        used = (
-            multiplier * np.sum(allocation)
-            + overhead * np.count_nonzero(allocation)
-        )
+        used = multiplier * np.sum(allocation) + overhead * np.count_nonzero(allocation)
 
         remaining = budget - used
 
@@ -296,13 +284,9 @@ def allocate_greedy(
             if not np.any(eligible):
                 continue
 
-            previous = np.searchsorted(
-                times, old, side="right"
-            )
+            previous = np.searchsorted(times, old, side="right")
 
-            old_count = (
-                cumulative[previous - 1] if previous else 0
-            )
+            old_count = cumulative[previous - 1] if previous else 0
 
             candidate_times = times[eligible]
             cost = costs[eligible]
@@ -331,13 +315,15 @@ def allocate_greedy(
             # Original tie-breaking:
             # priority, efficiency, gain, smaller additional cost,
             # smaller star ID, then smaller exposure threshold.
-            j = np.lexsort((
-                candidate_times,
-                cost,
-                -gain,
-                -rates,
-                -priority,
-            ))[0]
+            j = np.lexsort(
+                (
+                    candidate_times,
+                    cost,
+                    -gain,
+                    -rates,
+                    -priority,
+                )
+            )[0]
 
             key = (
                 int(priority[j]),
@@ -346,9 +332,7 @@ def allocate_greedy(
                 -float(cost[j]),
             )
 
-            if gain[j] > 0 and (
-                best_key is None or key > best_key
-            ):
+            if gain[j] > 0 and (best_key is None or key > best_key):
                 best_key = key
                 best_star = i
                 best_time = candidate_times[j]
@@ -359,10 +343,7 @@ def allocate_greedy(
         allocation[best_star] = best_time
         covered |= options[best_star][2] <= best_time
 
-    used = (
-        multiplier * np.sum(allocation)
-        + overhead * np.count_nonzero(allocation)
-    )
+    used = multiplier * np.sum(allocation) + overhead * np.count_nonzero(allocation)
 
     if used > budget + 1e-9:
         raise RuntimeError("Greedy exceeded its observing budget.")
@@ -374,13 +355,29 @@ def allocate_greedy(
 # Visibility-aware aHGS - Chronological allocation
 # ============================================================
 
+
 @dataclass(frozen=True)
 class Visit:
+    """Represent a scheduled LIFE observation.
+
+    Attributes:
+        star (int):
+            Target-star index.
+        departure (float):
+            Start of observation overhead in mission days.
+        start (float):
+            Start of science integration in mission days.
+        end (float):
+            End of charged exposure in mission days.
+        exposure (float):
+            Science integration duration in days.
+    """
+
     star: int
-    departure: float  # start of overhead
-    start: float      # start of science
-    end: float        # end of charged exposure
-    exposure: float   # science integration time
+    departure: float
+    start: float
+    end: float
+    exposure: float
 
 
 def windows_from_keepout(grid, visible, margin=2e-9):
@@ -392,10 +389,17 @@ def windows_from_keepout(grid, visible, margin=2e-9):
     """
     grid = np.asarray(grid, dtype=float)
     visible = np.asarray(visible)
-    if (grid.ndim != 1 or grid.size < 2 or not np.all(np.isfinite(grid))
-            or np.any(np.diff(grid) <= 0) or visible.ndim != 2
-            or visible.shape[1] != grid.size or visible.dtype != np.bool_
-            or not np.isfinite(margin) or margin < 0):
+    if (
+        grid.ndim != 1
+        or grid.size < 2
+        or not np.all(np.isfinite(grid))
+        or np.any(np.diff(grid) <= 0)
+        or visible.ndim != 2
+        or visible.shape[1] != grid.size
+        or visible.dtype != np.bool_
+        or not np.isfinite(margin)
+        or margin < 0
+    ):
         raise ValueError("Invalid sampled keepout grid.")
     result = []
     for row in visible:
@@ -410,20 +414,31 @@ def windows_from_keepout(grid, visible, margin=2e-9):
     return result
 
 
-
 WINDOWED_POLICIES = (
-    "lifesimft_greedy_window", "ayo_window", "slsqp_window",
+    "lifesimft_greedy_window",
+    "ayo_window",
+    "slsqp_window",
 )
 
 
 def window_caps(windows, budget, overhead, multiplier, cutoff):
     """Individual science exposure caps, including all future windows."""
-    return np.array([
-        max(0.0, min(cutoff, np.max(
-            (np.minimum(w[:, 1], budget) - np.maximum(w[:, 0], overhead))
-            / multiplier, initial=0.0)))
-        for w in windows
-    ])
+    return np.array(
+        [
+            max(
+                0.0,
+                min(
+                    cutoff,
+                    np.max(
+                        (np.minimum(w[:, 1], budget) - np.maximum(w[:, 0], overhead))
+                        / multiplier,
+                        initial=0.0,
+                    ),
+                ),
+            )
+            for w in windows
+        ]
+    )
 
 
 def pack_window_order(t, order, windows, budget, overhead, multiplier):
@@ -440,8 +455,15 @@ def pack_window_order(t, order, windows, budget, overhead, multiplier):
         if not valid.size:
             return None
         j = valid[0]
-        visits.append(Visit(int(i), float(starts[j] - overhead),
-                            float(starts[j]), float(ends[j]), float(t[i])))
+        visits.append(
+            Visit(
+                int(i),
+                float(starts[j] - overhead),
+                float(starts[j]),
+                float(ends[j]),
+                float(t[i]),
+            )
+        )
         now = ends[j]
     return tuple(visits)
 
@@ -453,22 +475,27 @@ def window_order(t, windows, budget, overhead, multiplier):
     to the parent algorithm, which decides which target to sacrifice.
     """
     active = np.flatnonzero(t > 0)
+
     def deadline(i):
         w = windows[i]
-        valid = (np.maximum(w[:, 0], overhead) + multiplier * t[i]
-                 <= np.minimum(w[:, 1], budget))
+        valid = np.maximum(w[:, 0], overhead) + multiplier * t[i] <= np.minimum(
+            w[:, 1], budget
+        )
         return float(np.min(w[valid, 1], initial=np.inf))
+
     order = []
     for i in sorted(active, key=lambda i: (deadline(i), int(i))):
         # Append first (EDF is cheap in typical cases). Otherwise test gaps.
         candidates = [order + [i]]
-        witness = pack_window_order(t, candidates[0], windows, budget,
-                                    overhead, multiplier)
+        witness = pack_window_order(
+            t, candidates[0], windows, budget, overhead, multiplier
+        )
         if witness is None:
             for pos in range(len(order)):
                 candidate = order[:pos] + [i] + order[pos:]
-                witness = pack_window_order(t, candidate, windows, budget,
-                                            overhead, multiplier)
+                witness = pack_window_order(
+                    t, candidate, windows, budget, overhead, multiplier
+                )
                 if witness is not None:
                     candidates[0] = candidate
                     break
@@ -484,7 +511,7 @@ def ordered_window_caps(t, order, windows, budget, overhead, multiplier, cutoff)
     visits = pack_window_order(t, order, windows, budget, overhead, multiplier)
     if visits is None:
         raise RuntimeError("Missing chronological witness for extension.")
-    prefix = np.r_[0., [v.end for v in visits]]
+    prefix = np.r_[0.0, [v.end for v in visits]]
     suffix = np.empty(len(order) + 1)
     suffix[-1] = budget
     for p in range(len(order) - 1, -1, -1):
@@ -497,9 +524,7 @@ def ordered_window_caps(t, order, windows, budget, overhead, multiplier, cutoff)
         tolerance = 16 * np.finfo(float).eps * max(1.0, budget)
         valid = starts >= earliest - tolerance
         if not np.any(valid):
-            raise RuntimeError(
-                "Backward window capacity contradicts feasible witness."
-            )
+            raise RuntimeError("Backward window capacity contradicts feasible witness.")
         suffix[p] = max(
             visits[p].departure,
             float(np.max(starts[valid])) - overhead,
@@ -514,32 +539,55 @@ def ordered_window_caps(t, order, windows, budget, overhead, multiplier, cutoff)
 
 
 def exact_window_score(t, matrices, objective, thresholds=None):
-    e = sum(np.count_nonzero(m <= x) / m.shape[0]
-            for m, x in zip(matrices, t))
+    """Evaluate an exposure allocation using exact population statistics.
+
+    Args:
+        t (numpy.ndarray):
+            Science integration times in days.
+        matrices (sequence of numpy.ndarray):
+            Per-target population detection-time matrices in days.
+        objective (str):
+            Mission objective, expected yield ("E") or detection
+            probability ("P").
+        thresholds (numpy.ndarray or None):
+            First-detection time thresholds in days for the
+            probability objective.
+
+    Returns:
+        tuple:
+            Expected detection count for objective E, or joint detection
+            probability followed by expected detection count for objective P.
+    """
+    e = sum(np.count_nonzero(m <= x) / m.shape[0] for m, x in zip(matrices, t))
     return (exact_joint_probability(t, thresholds), e) if objective == "P" else (e,)
 
 
-def accept_saturated_probability_secondary(
-    primary, candidate, matrices, thresholds
-):
+def accept_saturated_probability_secondary(primary, candidate, matrices, thresholds):
     """Accept a secondary E allocation only after exact P saturation."""
-    p0, e0 = exact_window_score(
-        primary, matrices, "P", thresholds
-    )
-    p1, e1 = exact_window_score(
-        candidate, matrices, "P", thresholds
-    )
+    p0, e0 = exact_window_score(primary, matrices, "P", thresholds)
+    p1, e1 = exact_window_score(candidate, matrices, "P", thresholds)
     return bool(p0 == 1.0 and p1 >= p0 and e1 > e0)
 
 
-def repair_window_seed(t, matrices, windows, budget, overhead, multiplier,
-                       cutoff, objective, thresholds=None):
+def repair_window_seed(
+    t,
+    matrices,
+    windows,
+    budget,
+    overhead,
+    multiplier,
+    cutoff,
+    objective,
+    thresholds=None,
+):
     """Clip individual exposures and sacrifice inefficient selected targets.
 
     Used only to construct a feasible SLSQP seed, not to optimize its times.
     """
-    t = np.minimum(np.asarray(t, dtype=float), window_caps(
-        windows, budget, overhead, multiplier, cutoff))
+    t = np.minimum(
+        np.asarray(t, dtype=float),
+        window_caps(windows, budget, overhead, multiplier, cutoff),
+    )
     for i, m in enumerate(matrices):
         if not np.any(m <= t[i]):
             t[i] = 0.0
@@ -550,20 +598,37 @@ def repair_window_seed(t, matrices, windows, budget, overhead, multiplier,
         active = np.flatnonzero(t > 0)
         if not active.size:
             raise RuntimeError("Empty schedule should always be feasible.")
-        e = np.array([np.count_nonzero(m <= x) / m.shape[0]
-                      for m, x in zip(matrices, t)])
+        e = np.array(
+            [np.count_nonzero(m <= x) / m.shape[0] for m, x in zip(matrices, t)]
+        )
         p = np.zeros_like(e)
         if objective == "P":
             hits = thresholds <= t[:, None]
             p = np.mean(hits & (hits.sum(axis=0) == 1), axis=1)
-        victim = min(active, key=lambda i: (p[i] / (overhead + multiplier*t[i]),
-                     e[i] / (overhead + multiplier*t[i]), int(i)))
+        victim = min(
+            active,
+            key=lambda i: (
+                p[i] / (overhead + multiplier * t[i]),
+                e[i] / (overhead + multiplier * t[i]),
+                int(i),
+            ),
+        )
         t[victim] = 0.0
 
 
-def refine_windowed_slsqp(initial, order, matrices, curves, windows, budget,
-                          overhead, multiplier, cutoff, objective="E",
-                          thresholds=None):
+def refine_windowed_slsqp(
+    initial,
+    order,
+    matrices,
+    curves,
+    windows,
+    budget,
+    overhead,
+    multiplier,
+    cutoff,
+    objective="E",
+    thresholds=None,
+):
     """Continuous joint exposure/start-time solve for reserved windows.
 
     The seed determines the discrete target order and window assignments.
@@ -586,49 +651,66 @@ def refine_windowed_slsqp(initial, order, matrices, curves, windows, budget,
         lower.append(max(overhead, w[j, 0]))
         upper.append(min(budget, w[j, 1]))
     lower, upper = np.array(lower), np.array(upper)
-    max_t = np.minimum(cutoff, (upper-lower)/multiplier)
+    max_t = np.minimum(cutoff, (upper - lower) / multiplier)
     # x = science exposures followed by science start times (days).
     # Enforce end_i <= window_end_i and end_i + overhead <= start_(i+1).
-    A = np.zeros((2*k-1, 2*k))
+    A = np.zeros((2 * k - 1, 2 * k))
     A[np.arange(k), np.arange(k)] = -multiplier
-    A[np.arange(k), k+np.arange(k)] = -1
-    b = np.r_[upper, np.full(k-1, -overhead)]
-    for j in range(k-1):
-        A[k+j, j] = -multiplier
-        A[k+j, k+j] = -1
-        A[k+j, k+j+1] = 1
+    A[np.arange(k), k + np.arange(k)] = -1
+    b = np.r_[upper, np.full(k - 1, -overhead)]
+    for j in range(k - 1):
+        A[k + j, j] = -multiplier
+        A[k + j, k + j] = -1
+        A[k + j, k + j + 1] = 1
     # Keep the selected visits active during the continuous solve. Inactive
     # targets are handled by the discrete initialization, not by aHGS.
-    minimum = np.minimum(t[ids], 1.0/86400.0)
+    minimum = np.minimum(t[ids], 1.0 / 86400.0)
     bounds = list(zip(minimum, max_t)) + list(zip(lower, upper))
-    step = (curves[0].x[1]-curves[0].x[0])/86400.0
+    step = (curves[0].x[1] - curves[0].x[0]) / 86400.0
     derivatives = [curves[i].derivative() for i in ids]
     local_thresholds = None if thresholds is None else thresholds[ids]
+
     # For P the input curves must be expected-yield curves, not marginal P.
     def e_fun(x):
-        q = x[:k]*86400.
+        q = x[:k] * 86400.0
         value = sum(float(curves[i](v)) for i, v in zip(ids, q))
-        grad = np.array([float(d(v))*86400. for d,v in zip(derivatives,q)])
+        grad = np.array([float(d(v)) * 86400.0 for d, v in zip(derivatives, q)])
         return -value, np.r_[-grad, np.zeros(k)]
+
     def p_fun(x):
         value, grad, _ = smooth_joint_probability(x[:k], local_thresholds, step)
         return -value, np.r_[-grad, np.zeros(k)]
+
     records = []
+
     def solve(kind, current, witness, preserve_p=False):
         x0 = np.r_[current[ids], [v.start for v in witness]]
-        constraints = [{"type":"ineq", "fun":lambda x: b+A@x,
-                        "jac":lambda x: A}]
+        constraints = [{"type": "ineq", "fun": lambda x: b + A @ x, "jac": lambda x: A}]
         if preserve_p:
             target = -p_fun(x0)[0]
-            constraints.append({"type":"ineq",
-                "fun":lambda x: -p_fun(x)[0]-target+1e-10,
-                "jac":lambda x: -p_fun(x)[1]})
-        result = minimize(p_fun if kind == "P" else e_fun, x0, jac=True,
-                          method="SLSQP", bounds=bounds, constraints=constraints,
-                          options={"maxiter":60,"ftol":1e-3})
-        rec = {"objective":kind,"success":bool(result.success),
-               "iterations":int(result.nit),"message":str(result.message),
-               "accepted":False}
+            constraints.append(
+                {
+                    "type": "ineq",
+                    "fun": lambda x: -p_fun(x)[0] - target + 1e-10,
+                    "jac": lambda x: -p_fun(x)[1],
+                }
+            )
+        result = minimize(
+            p_fun if kind == "P" else e_fun,
+            x0,
+            jac=True,
+            method="SLSQP",
+            bounds=bounds,
+            constraints=constraints,
+            options={"maxiter": 60, "ftol": 1e-3},
+        )
+        rec = {
+            "objective": kind,
+            "success": bool(result.success),
+            "iterations": int(result.nit),
+            "message": str(result.message),
+            "accepted": False,
+        }
         records.append(rec)
         if not result.success or not np.all(np.isfinite(result.x)):
             return current, witness
@@ -637,44 +719,61 @@ def refine_windowed_slsqp(initial, order, matrices, curves, windows, budget,
         # Repack against the SAME assigned windows, enforcing exact physical
         # feasibility rather than accepting SLSQP's constraint tolerance.
         assigned = list(windows)
-        for j,i in enumerate(ids):
+        for j, i in enumerate(ids):
             assigned[i] = np.array([[lower[j], upper[j]]])
         new = pack_window_order(candidate, ids, assigned, budget, overhead, multiplier)
         if new is None:
             # Convex backtracking toward feasible seed for numerical residuals.
             for alpha in (0.999999, 0.9999, 0.99, 0.9, 0.5):
-                candidate[ids] = current[ids]+alpha*(np.clip(result.x[:k], minimum,max_t)-current[ids])
-                new = pack_window_order(candidate, ids, assigned, budget, overhead, multiplier)
+                candidate[ids] = current[ids] + alpha * (
+                    np.clip(result.x[:k], minimum, max_t) - current[ids]
+                )
+                new = pack_window_order(
+                    candidate, ids, assigned, budget, overhead, multiplier
+                )
                 if new is not None:
                     break
         if new is None:
             return current, witness
-        if exact_window_score(candidate, matrices, objective, thresholds) < exact_window_score(current, matrices, objective, thresholds):
+        if exact_window_score(
+            candidate, matrices, objective, thresholds
+        ) < exact_window_score(current, matrices, objective, thresholds):
             return current, witness
         rec["accepted"] = True
         return candidate, new
+
     t, visits = solve(objective, t, visits)
     if objective == "P":
         # Secondary E only when no uncovered universe is reachable by extending
         # any active visit in its current schedule. Preserve exact P in guard.
         covered = np.any(thresholds <= t[:, None], axis=0)
-        caps = ordered_window_caps(t, order, windows, budget, overhead, multiplier, cutoff)
-        reachable = np.any(thresholds[ids][:, ~covered] <= caps[ids,None])
+        caps = ordered_window_caps(
+            t, order, windows, budget, overhead, multiplier, cutoff
+        )
+        reachable = np.any(thresholds[ids][:, ~covered] <= caps[ids, None])
         if not reachable:
             t, visits = solve("E", t, visits, preserve_p=True)
     # Remove zero-yield reservations (not needed for the scientific objective).
     for i in ids:
         if not np.any(matrices[i] <= t[i]):
-            t[i] = 0.
+            t[i] = 0.0
     visits = pack_window_order(t, order, windows, budget, overhead, multiplier)
     if visits is None:
         raise RuntimeError("SLSQP output lacks a chronological witness.")
     return t, visits, records
 
 
-def allocate_windowed_greedy(matrices, windows, budget, objective="E", *,
-                             overhead=0.0, multiplier=1.0, cutoff=np.inf,
-                             star_ids=None):
+def allocate_windowed_greedy(
+    matrices,
+    windows,
+    budget,
+    objective="E",
+    *,
+    overhead=0.0,
+    multiplier=1.0,
+    cutoff=np.inf,
+    star_ids=None,
+):
     """Allocate discrete aHGS increments subject to a feasible visit order.
 
     Return (allocation, chronological_visits). New targets may be inserted
@@ -687,11 +786,19 @@ def allocate_windowed_greedy(matrices, windows, budget, objective="E", *,
     matrices = tuple(np.asarray(m, dtype=float) for m in matrices)
     windows = tuple(np.asarray(w, dtype=float).reshape(-1, 2) for w in windows)
     n = len(matrices)
-    if (objective not in ("E", "P") or n == 0 or len(windows) != n
-            or not np.isfinite(budget) or budget < 0
-            or not np.isfinite(overhead) or overhead < 0
-            or not np.isfinite(multiplier) or multiplier < 1
-            or np.isnan(cutoff) or cutoff <= 0):
+    if (
+        objective not in ("E", "P")
+        or n == 0
+        or len(windows) != n
+        or not np.isfinite(budget)
+        or budget < 0
+        or not np.isfinite(overhead)
+        or overhead < 0
+        or not np.isfinite(multiplier)
+        or multiplier < 1
+        or np.isnan(cutoff)
+        or cutoff <= 0
+    ):
         raise ValueError("Invalid allocation configuration.")
     if star_ids is None:
         star_ids = np.arange(n)
@@ -701,16 +808,22 @@ def allocate_windowed_greedy(matrices, windows, budget, objective="E", *,
     options = []
     universe_count = None
     for matrix, w in zip(matrices, windows):
-        if (matrix.ndim != 2 or matrix.shape[0] == 0
-                or np.any(np.isnan(matrix) | (matrix <= 0))):
+        if (
+            matrix.ndim != 2
+            or matrix.shape[0] == 0
+            or np.any(np.isnan(matrix) | (matrix <= 0))
+        ):
             raise ValueError("Invalid detection thresholds.")
         if universe_count is None:
             universe_count = matrix.shape[0]
         if matrix.shape[0] != universe_count:
             raise ValueError("Planning universes are not aligned.")
-        if (not np.all(np.isfinite(w)) or np.any(w[:, 0] < 0)
-                or np.any(w[:, 1] <= w[:, 0])
-                or np.any(w[1:, 0] < w[:-1, 1])):
+        if (
+            not np.all(np.isfinite(w))
+            or np.any(w[:, 0] < 0)
+            or np.any(w[:, 1] <= w[:, 0])
+            or np.any(w[1:, 0] < w[:-1, 1])
+        ):
             raise ValueError("Visibility windows must be sorted and disjoint.")
         finite = matrix[np.isfinite(matrix) & (matrix <= cutoff)]
         times, counts = np.unique(finite, return_counts=True)
@@ -734,8 +847,9 @@ def allocate_windowed_greedy(matrices, windows, budget, objective="E", *,
             if not valid.size:
                 raise RuntimeError("Accepted increment has no schedule witness.")
             j = valid[0]
-            result.append(Visit(i, starts[j] - overhead, starts[j], ends[j],
-                                allocation[i]))
+            result.append(
+                Visit(i, starts[j] - overhead, starts[j], ends[j], allocation[i])
+            )
             now = ends[j]
         return result
 
@@ -811,17 +925,37 @@ def allocate_windowed_greedy(matrices, windows, budget, objective="E", *,
 # BILP - Initial allocation
 # ============================================================
 
+
 def initialize_life_bilp(
-    self, budget, mode, objective="E", thresholds=None, reference_times=None,
-    visibility_caps=None
+    self,
+    budget,
+    mode,
+    objective="E",
+    thresholds=None,
+    reference_times=None,
+    visibility_caps=None,
 ):
     """Select a fixed-exposure LIFE target subset using BILP.
 
     Args:
+        self (LIFESurveySimulation):
+            Survey simulation providing the configured LIFE modules.
         budget (astropy.units.Quantity):
             Total available observing time, including overhead.
         mode (dict):
             LIFE reference detection observing mode.
+        objective (str):
+            Mission objective, expected yield ("E") or detection
+            probability ("P").
+        thresholds (numpy.ndarray or None):
+            First-detection time thresholds in days for the
+            probability objective.
+        reference_times (astropy.units.Quantity or None):
+            Reference integration times for all targets. Defaults
+            to TargetList.int_tmin.
+        visibility_caps (numpy.ndarray or None):
+            Per-target upper limits on science integration times
+            imposed by visibility constraints, in days.
 
     Returns:
         astropy.units.Quantity:
@@ -846,9 +980,7 @@ def initialize_life_bilp(
         raise ValueError("BILP requires the LIFE reference observing mode.")
 
     if objective == "P":
-        _, thresholds = _joint_probability_inputs(
-            np.zeros(TL.nStars), thresholds
-        )
+        _, thresholds = _joint_probability_inputs(np.zeros(TL.nStars), thresholds)
 
     if not isinstance(budget, u.Quantity):
         raise TypeError("budget must be a time Quantity.")
@@ -907,9 +1039,7 @@ def initialize_life_bilp(
         )
 
     else:
-        coverage = (
-            thresholds[sInds] <= times[sInds, None]
-        )
+        coverage = thresholds[sInds] <= times[sInds, None]
 
         rewards = np.mean(coverage, axis=1)
 
@@ -946,14 +1076,10 @@ def initialize_life_bilp(
 
     if objective == "E":
         for variable, reward in zip(variables, rewards):
-            solver_objective.SetCoefficient(
-                variable, float(reward)
-            )
+            solver_objective.SetCoefficient(variable, float(reward))
 
     else:
-        coverage = (
-            thresholds[sInds] <= times[sInds, None]
-        )
+        coverage = thresholds[sInds] <= times[sInds, None]
 
         # Identical coverage patterns can share one variable.
         patterns, multiplicities = np.unique(
@@ -964,9 +1090,7 @@ def initialize_life_bilp(
 
         n_universes = thresholds.shape[1]
 
-        for j, (pattern, count) in enumerate(
-            zip(patterns, multiplicities)
-        ):
+        for j, (pattern, count) in enumerate(zip(patterns, multiplicities)):
             if not np.any(pattern):
                 continue
 
@@ -974,20 +1098,14 @@ def initialize_life_bilp(
             # and every y has a positive objective coefficient.
             y = solver.NumVar(0.0, 1.0, f"coverage{j}")
 
-            constraint_p = solver.Constraint(
-                -solver.infinity(), 0.0
-            )
+            constraint_p = solver.Constraint(-solver.infinity(), 0.0)
 
             constraint_p.SetCoefficient(y, 1.0)
 
             for i in np.flatnonzero(pattern):
-                constraint_p.SetCoefficient(
-                    variables[i], -1.0
-                )
+                constraint_p.SetCoefficient(variables[i], -1.0)
 
-            solver_objective.SetCoefficient(
-                y, float(count) / n_universes
-            )
+            solver_objective.SetCoefficient(y, float(count) / n_universes)
 
     solver_objective.SetMaximization()
     deadline = getattr(self, "_life_bilp_deadline", None)
@@ -1017,11 +1135,16 @@ def initialize_life_bilp(
     }
     record = {
         "stage": "fixed_time" if reference_times is None else "fixed_epsilon",
-        "objective": objective, "status": statuses.get(status, str(status)),
-        "solve_seconds": elapsed, "solve_cpu_seconds": cpu_elapsed,
+        "objective": objective,
+        "status": statuses.get(status, str(status)),
+        "solve_seconds": elapsed,
+        "solve_cpu_seconds": cpu_elapsed,
         "time_limit_seconds": limit_ms / 1000.0,
-        "candidate_targets": int(sInds.size), "incumbent": None,
-        "best_bound": None, "absolute_gap": None, "relative_gap": None,
+        "candidate_targets": int(sInds.size),
+        "incumbent": None,
+        "best_bound": None,
+        "absolute_gap": None,
+        "relative_gap": None,
     }
     if getattr(self, "_life_bilp_diagnostics", None) is None:
         self._life_bilp_diagnostics = []
@@ -1042,8 +1165,11 @@ def initialize_life_bilp(
     allocation[selected_indices] = times[selected_indices]
     # Compute the incumbent value from the returned binary allocation, not
     # solely the auxiliary coverage variables of a time-limited solver.
-    incumbent = (float(np.sum(rewards[selected])) if objective == "E"
-                 else exact_joint_probability(allocation, thresholds))
+    incumbent = (
+        float(np.sum(rewards[selected]))
+        if objective == "E"
+        else exact_joint_probability(allocation, thresholds)
+    )
     bound = float(solver_objective.BestBound())
     if objective == "P":
         bound = min(bound, 1.0)
@@ -1052,9 +1178,13 @@ def initialize_life_bilp(
     record["incumbent"] = incumbent
     if np.isfinite(bound) and bound >= incumbent - 1e-7:
         gap = max(0.0, bound - incumbent)
-        record.update(best_bound=max(bound, incumbent), absolute_gap=gap,
-                      relative_gap=gap / abs(incumbent) if incumbent else
-                      (0.0 if gap == 0 else None))
+        record.update(
+            best_bound=max(bound, incumbent),
+            absolute_gap=gap,
+            relative_gap=(
+                gap / abs(incumbent) if incumbent else (0.0 if gap == 0 else None)
+            ),
+        )
     return allocation * u.day
 
 
@@ -1062,10 +1192,13 @@ def initialize_life_bilp(
 # SLSQP - Continuous optimization
 # ============================================================
 
+
 def life_expected_yield_objective(self, t, sInds, mode):
     """Return the LIFE SLSQP objective and analytical Jacobian.
 
     Args:
+        self (LIFESurveySimulation):
+            Survey simulation providing the configured LIFE modules.
         t (numpy.ndarray):
             Science integration times in days, without units.
         sInds (numpy.ndarray):
@@ -1162,8 +1295,9 @@ class _LIFEPSeedSaturated(Exception):
     """Exact empirical probability has reached its upper bound."""
 
 
-def initialize_life_slsqp(self, budget, mode, n_bins=400, objective="E",
-                          thresholds=None, window_config=None):
+def initialize_life_slsqp(
+    self, budget, mode, n_bins=400, objective="E", thresholds=None, window_config=None
+):
     """Bound the seed search and preserve per-solve diagnostics, even on failure.
 
     The default total initialization budget is 300 seconds. An individual
@@ -1178,8 +1312,13 @@ def initialize_life_slsqp(self, budget, mode, n_bins=400, objective="E",
     self._life_slsqp_initialization = None
     try:
         return _initialize_life_slsqp_bounded(
-            self, budget, mode, n_bins=n_bins, objective=objective,
-            thresholds=thresholds, window_config=window_config,
+            self,
+            budget,
+            mode,
+            n_bins=n_bins,
+            objective=objective,
+            thresholds=thresholds,
+            window_config=window_config,
         )
     finally:
         if self._life_slsqp_initialization is None:
@@ -1190,14 +1329,19 @@ def initialize_life_slsqp(self, budget, mode, n_bins=400, objective="E",
             initialization_limit_seconds=300.0,
             fixed_epsilon_p_solve_limit_seconds=15.0 if objective == "P" else None,
             bilp_calls=list(self._life_bilp_diagnostics),
-            bilp_solve_seconds=sum(r["solve_seconds"] for r in self._life_bilp_diagnostics),
-            bilp_solve_cpu_seconds=sum(r["solve_cpu_seconds"] for r in self._life_bilp_diagnostics),
+            bilp_solve_seconds=sum(
+                r["solve_seconds"] for r in self._life_bilp_diagnostics
+            ),
+            bilp_solve_cpu_seconds=sum(
+                r["solve_cpu_seconds"] for r in self._life_bilp_diagnostics
+            ),
         )
         self._life_bilp_deadline = previous_deadline
 
 
-def _initialize_life_slsqp_bounded(self, budget, mode, n_bins=400, objective="E",
-                          thresholds=None, window_config=None):
+def _initialize_life_slsqp_bounded(
+    self, budget, mode, n_bins=400, objective="E", thresholds=None, window_config=None
+):
     """Select the better of fixed-time and fixed-epsilon BILP seeds.
 
     Follows upstream SLSQPScheduler's two-stage initialization. The epsilon
@@ -1208,50 +1352,72 @@ def _initialize_life_slsqp_bounded(self, budget, mode, n_bins=400, objective="E"
     """
     if not isinstance(n_bins, (int, np.integer)) or n_bins < 2:
         raise ValueError("Invalid LIFE completeness resolution.")
+
     def seed(reference_times=None):
         kwargs = {} if reference_times is None else {"reference_times": reference_times}
         if window_config is None:
-            return self.initialize_life_bilp(budget, mode, objective=objective,
-                                             thresholds=thresholds, **kwargs)
+            return self.initialize_life_bilp(
+                budget, mode, objective=objective, thresholds=thresholds, **kwargs
+            )
         w, matrices, total, oh, mult, cutoff = window_config
         caps = window_caps(w, total, oh, mult, cutoff)
-        allocation = initialize_life_bilp(self, budget, mode, objective=objective,
-                                         thresholds=thresholds, visibility_caps=caps,
-                                         **kwargs).to_value(u.day)
-        allocation, _ = repair_window_seed(allocation, matrices, w, total, oh,
-                                            mult, cutoff, objective, thresholds)
+        allocation = initialize_life_bilp(
+            self,
+            budget,
+            mode,
+            objective=objective,
+            thresholds=thresholds,
+            visibility_caps=caps,
+            **kwargs,
+        ).to_value(u.day)
+        allocation, _ = repair_window_seed(
+            allocation, matrices, w, total, oh, mult, cutoff, objective, thresholds
+        )
         return allocation * u.day
+
     fixed = seed()
     TL = self.TargetList
     comp = self.Completeness
     total = float(budget.to_value(u.day))
-    overhead = float((self.Observatory.settlingTime + mode["syst"]["ohTime"]).to_value(u.day))
+    overhead = float(
+        (self.Observatory.settlingTime + mode["syst"]["ohTime"]).to_value(u.day)
+    )
     multiplier = float(mode["timeMultiplier"])
-    upper = min((total - overhead) / multiplier,
-                float(self.OpticalSystem.intCutoff.to_value(u.day)) / multiplier)
+    upper = min(
+        (total - overhead) / multiplier,
+        float(self.OpticalSystem.intCutoff.to_value(u.day)) / multiplier,
+    )
     if upper <= 0 or TL.nStars == 0:
         self._life_slsqp_initialization = {
-            "fixed_time_reward": 0.0, "selected_reward": 0.0,
-            "selected_seed": "fixed_time", "epsilon_per_day": None,
-            "epsilon_max_per_day": 0.0, "epsilon_search_success": None,
+            "fixed_time_reward": 0.0,
+            "selected_reward": 0.0,
+            "selected_seed": "fixed_time",
+            "epsilon_per_day": None,
+            "epsilon_max_per_day": 0.0,
+            "epsilon_search_success": None,
             "epsilon_trials": [],
         }
         return fixed
-    matrices = [comp.get_ppop_detection_times(TL, i, mode)
-                for i in range(TL.nStars)]
+    matrices = [comp.get_ppop_detection_times(TL, i, mode) for i in range(TL.nStars)]
     if objective == "P" and thresholds is None:
         raise ValueError("Joint probability requires aligned thresholds.")
     name = "expected_detections" if objective == "E" else "probability_at_least_one"
-    curves = [comp._fit_detection_curves(m, upper * 86400.0, n_bins)[name][0]
-              for m in matrices]
+    curves = [
+        comp._fit_detection_curves(m, upper * 86400.0, n_bins)[name][0]
+        for m in matrices
+    ]
 
     def exact(allocation):
         days = allocation.to_value(u.day)
         if objective == "P":
             return exact_joint_probability(days, thresholds)
-        return float(np.sum(comp.get_ppop_detection_statistics(
-            allocation, TL, np.arange(TL.nStars), mode, continuous=False
-        )["expected_detections"]))
+        return float(
+            np.sum(
+                comp.get_ppop_detection_statistics(
+                    allocation, TL, np.arange(TL.nStars), mode, continuous=False
+                )["expected_detections"]
+            )
+        )
 
     fixed_score = exact(fixed)
     best, best_score = fixed.copy(), fixed_score
@@ -1272,13 +1438,24 @@ def _initialize_life_slsqp_bounded(self, budget, mode, n_bins=400, objective="E"
                 # The fixed-time seed is already feasible. Skip only this
                 # unproductive trial, not unexpected solver/model failures.
                 cache[epsilon] = 0.0
-                records.append({"epsilon_per_day": epsilon, "reward": None,
-                                "targets": None, "status": "no_incumbent"})
+                records.append(
+                    {
+                        "epsilon_per_day": epsilon,
+                        "reward": None,
+                        "targets": None,
+                        "status": "no_incumbent",
+                    }
+                )
                 return 0.0
             score = exact(allocation)
             cache[epsilon] = score
-            records.append({"epsilon_per_day": epsilon, "reward": score,
-                            "targets": int(np.count_nonzero(allocation.value))})
+            records.append(
+                {
+                    "epsilon_per_day": epsilon,
+                    "reward": score,
+                    "targets": int(np.count_nonzero(allocation.value)),
+                }
+            )
             if score > best_score:
                 best, best_score, best_epsilon = allocation.copy(), score, epsilon
             if objective == "P" and best_score == 1.0:
@@ -1296,7 +1473,9 @@ def _initialize_life_slsqp_bounded(self, budget, mode, n_bins=400, objective="E"
         points = points[(points >= 0) & (points <= curve.x[-1])]
         peaks.append(max(0.0, float(np.max(derivative(points))) * 86400.0))
     positive = sorted(p for p in peaks if p > 0)
-    epsilon_max = positive[-2] if len(positive) >= 2 else (positive[-1] if positive else 0.0)
+    epsilon_max = (
+        positive[-2] if len(positive) >= 2 else (positive[-1] if positive else 0.0)
+    )
     result = None
     termination = "no_positive_gradient"
     try:
@@ -1308,13 +1487,19 @@ def _initialize_life_slsqp_bounded(self, budget, mode, n_bins=400, objective="E"
                 evaluate(epsilon_max)
             # Start P with an interior trial rather than the expensive
             # longest-exposure endpoint. The exact best seed is retained.
-            result = minimize_scalar(evaluate, method="bounded", bounds=(0.0, epsilon_max),
-                                     options={"xatol": 1e-3, "maxiter": 60})
+            result = minimize_scalar(
+                evaluate,
+                method="bounded",
+                bounds=(0.0, epsilon_max),
+                options={"xatol": 1e-3, "maxiter": 60},
+            )
             evaluate(result.x)
             if objective == "P":
                 evaluate(epsilon_max)
                 evaluate(0.0)
-            termination = "scalar_converged" if result.success else "scalar_iteration_limit"
+            termination = (
+                "scalar_converged" if result.success else "scalar_iteration_limit"
+            )
     except _LIFEPSeedSaturated:
         termination = "probability_saturated"
     except _LIFEBILPDeadline:
@@ -1333,7 +1518,12 @@ def _initialize_life_slsqp_bounded(self, budget, mode, n_bins=400, objective="E"
 
 
 def optimize_life_expected_yield(
-    self, budget, mode, n_bins=400, objective="E", thresholds=None,
+    self,
+    budget,
+    mode,
+    n_bins=400,
+    objective="E",
+    thresholds=None,
 ):
     """Upstream-style all-target SLSQP with LIFE E or joint P.
 
@@ -1351,26 +1541,45 @@ def optimize_life_expected_yield(
     sInds = np.arange(TL.nStars)
     if objective == "P":
         if thresholds is None:
-            thresholds = np.stack([
-                np.min(comp.get_ppop_detection_times(TL, i, mode).to_value(u.day),
-                       axis=1, initial=np.inf)
-                for i in sInds
-            ])
+            thresholds = np.stack(
+                [
+                    np.min(
+                        comp.get_ppop_detection_times(TL, i, mode).to_value(u.day),
+                        axis=1,
+                        initial=np.inf,
+                    )
+                    for i in sInds
+                ]
+            )
         _, thresholds = _joint_probability_inputs(np.zeros(TL.nStars), thresholds)
         initial = self.initialize_life_slsqp(
-            budget, mode, n_bins=n_bins, objective="P", thresholds=thresholds)
+            budget, mode, n_bins=n_bins, objective="P", thresholds=thresholds
+        )
     else:
         initial = self.initialize_life_slsqp(budget, mode, n_bins=n_bins)
 
     return refine_life_slsqp(
-        self, budget, mode, initial, n_bins=n_bins,
-        objective=objective, thresholds=thresholds,
+        self,
+        budget,
+        mode,
+        initial,
+        n_bins=n_bins,
+        objective=objective,
+        thresholds=thresholds,
     )
 
 
-def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
-                      objective="E", thresholds=None, candidate_indices=None,
-                      covered=None):
+def refine_life_slsqp(
+    self,
+    budget,
+    mode,
+    initial,
+    n_bins=400,
+    objective="E",
+    thresholds=None,
+    candidate_indices=None,
+    covered=None,
+):
     """Run the upstream-style continuous solve with a supplied warm start.
 
     Initial optimization includes every target. Dynamic optimization includes
@@ -1386,10 +1595,17 @@ def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
     TL = self.TargetList
     comp = self.Completeness
     dynamic = candidate_indices is not None
-    sInds = (np.arange(TL.nStars) if not dynamic
-             else np.asarray(candidate_indices, dtype=int))
-    if (sInds.ndim != 1 or np.any(sInds < 0) or np.any(sInds >= TL.nStars)
-            or np.unique(sInds).size != sInds.size):
+    sInds = (
+        np.arange(TL.nStars)
+        if not dynamic
+        else np.asarray(candidate_indices, dtype=int)
+    )
+    if (
+        sInds.ndim != 1
+        or np.any(sInds < 0)
+        or np.any(sInds >= TL.nStars)
+        or np.unique(sInds).size != sInds.size
+    ):
         raise ValueError("Invalid LIFE SLSQP candidate indices.")
     if objective not in ("E", "P"):
         raise ValueError("Objective must be E or P.")
@@ -1403,10 +1619,14 @@ def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
             thresholds[:, mask] = np.inf
     allocation = np.zeros(TL.nStars)
     total = float(budget.to_value(u.day))
-    overhead = float((self.Observatory.settlingTime + mode["syst"]["ohTime"]).to_value(u.day))
+    overhead = float(
+        (self.Observatory.settlingTime + mode["syst"]["ohTime"]).to_value(u.day)
+    )
     multiplier = float(mode["timeMultiplier"])
-    upper = min((total - overhead) / multiplier,
-                float(self.OpticalSystem.intCutoff.to_value(u.day)) / multiplier)
+    upper = min(
+        (total - overhead) / multiplier,
+        float(self.OpticalSystem.intCutoff.to_value(u.day)) / multiplier,
+    )
     # Upstream objective uses >=0.1 s; use the same boundary for charging
     # and final cleanup to avoid a zero-cost observation at exactly 0.1 s.
     active_min = (0.1 * u.s).to_value(u.day)
@@ -1426,7 +1646,9 @@ def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
 
     def cost(t):
         active = t >= active_min
-        return float(multiplier * np.sum(t[active]) + overhead * np.count_nonzero(active))
+        return float(
+            multiplier * np.sum(t[active]) + overhead * np.count_nonzero(active)
+        )
 
     # Apply upstream minimum exposure before exact seed comparison.
     t0[t0 < active_min] = 0.0
@@ -1440,10 +1662,14 @@ def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
         if not np.any(active):
             return 0.0, gradient
         if objective == "E":
-            value, grad = self.life_expected_yield_objective(t[active], sInds[active], mode)
+            value, grad = self.life_expected_yield_objective(
+                t[active], sInds[active], mode
+            )
             gradient[active] = grad
             return value, gradient
-        value, grad, _ = smooth_joint_probability(t[active], thresholds[active], upper / n_bins)
+        value, grad, _ = smooth_joint_probability(
+            t[active], thresholds[active], upper / n_bins
+        )
         gradient[active] = -grad
         return -value, gradient
 
@@ -1456,10 +1682,16 @@ def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
     previous_config = getattr(comp, "_continuous_completeness_config", None)
     try:
         if objective == "E":
-            comp.configure_continuous_completeness(max_time=upper * u.day, n_bins=n_bins)
+            comp.configure_continuous_completeness(
+                max_time=upper * u.day, n_bins=n_bins
+            )
         result = minimize(
-            objective_function, np.minimum(t0, upper), jac=True, method="SLSQP",
-            bounds=[(0.0, upper)] * sInds.size, constraints=constraints,
+            objective_function,
+            np.minimum(t0, upper),
+            jac=True,
+            method="SLSQP",
+            bounds=[(0.0, upper)] * sInds.size,
+            constraints=constraints,
             options={"maxiter": 60, "ftol": 1e-3},
         )
     finally:
@@ -1468,13 +1700,19 @@ def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
                 comp.configure_continuous_completeness()
             else:
                 seconds, previous_bins = previous_config
-                comp.configure_continuous_completeness(max_time=seconds * u.s, n_bins=previous_bins)
+                comp.configure_continuous_completeness(
+                    max_time=seconds * u.s, n_bins=previous_bins
+                )
 
     if not result.success:
         raise RuntimeError(f"LIFE SLSQP optimization failed: {result.message}")
     optimized = np.asarray(result.x, dtype=float).copy()
-    if (optimized.shape != t0.shape or np.any(~np.isfinite(optimized))
-            or np.any(optimized < -1e-10) or np.any(optimized > upper + 1e-10)):
+    if (
+        optimized.shape != t0.shape
+        or np.any(~np.isfinite(optimized))
+        or np.any(optimized < -1e-10)
+        or np.any(optimized > upper + 1e-10)
+    ):
         raise RuntimeError("LIFE SLSQP returned invalid integration times.")
     optimized = np.clip(optimized, 0.0, upper)
     optimized[optimized < active_min] = 0.0
@@ -1495,18 +1733,28 @@ def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
     def exact(t):
         if objective == "P":
             return exact_joint_probability(t, thresholds)
-        return float(np.sum(comp.get_ppop_detection_statistics(
-            t * u.day, TL, sInds, mode, continuous=False)["expected_detections"]))
+        return float(
+            np.sum(
+                comp.get_ppop_detection_statistics(
+                    t * u.day, TL, sInds, mode, continuous=False
+                )["expected_detections"]
+            )
+        )
 
     initial_score = exact(t0)
     final_score = exact(optimized)
     fallback = seed_feasible and final_score < initial_score
     self._life_slsqp_optimization = {
-        "solver_success": bool(result.success), "solver_iterations": int(result.nit),
-        "solver_message": str(result.message), "initial_reward": initial_score,
-        "optimized_reward": final_score, "returned_seed": bool(fallback),
-        "n_variables": int(sInds.size), "budget_repair_days": max(0.0, excess),
-        "warm_start_feasible": bool(seed_feasible), "dynamic": bool(dynamic),
+        "solver_success": bool(result.success),
+        "solver_iterations": int(result.nit),
+        "solver_message": str(result.message),
+        "initial_reward": initial_score,
+        "optimized_reward": final_score,
+        "returned_seed": bool(fallback),
+        "n_variables": int(sInds.size),
+        "budget_repair_days": max(0.0, excess),
+        "warm_start_feasible": bool(seed_feasible),
+        "dynamic": bool(dynamic),
     }
     allocation[sInds] = t0 if fallback else optimized
     return allocation * u.day
@@ -1516,9 +1764,8 @@ def refine_life_slsqp(self, budget, mode, initial, n_bins=400,
 # AYO - Sacrifice and redistribution
 # ============================================================
 
-def refine_probability_allocation(
-    self, budget, mode, initial, thresholds, n_bins=400
-):
+
+def refine_probability_allocation(self, budget, mode, initial, thresholds, n_bins=400):
     """Improve expected yield while preserving probability coverage."""
     TL = self.TargetList
     comp = self.Completeness
@@ -1551,30 +1798,22 @@ def refine_probability_allocation(
     total = float(budget.to_value(u.day))
 
     overhead = float(
-        (
-            self.Observatory.settlingTime
-            + mode["syst"]["ohTime"]
-        ).to_value(u.day)
+        (self.Observatory.settlingTime + mode["syst"]["ohTime"]).to_value(u.day)
     )
 
     multiplier = float(mode["timeMultiplier"])
 
-    available = (
-        total - overhead * indices.size
-    ) / multiplier
+    available = (total - overhead * indices.size) / multiplier
 
     upper = min(
         available,
-        self.OpticalSystem.intCutoff.to_value(u.day)
-        / multiplier,
+        self.OpticalSystem.intCutoff.to_value(u.day) / multiplier,
     )
 
     t0 = initial_days[indices].copy()
 
     if t0.sum() > available + 1e-9:
-        raise RuntimeError(
-            "Probability allocation exceeds budget."
-        )
+        raise RuntimeError("Probability allocation exceeds budget.")
 
     active_thresholds = thresholds[indices]
 
@@ -1596,9 +1835,7 @@ def refine_probability_allocation(
     if available - lower.sum() <= 1e-10:
         return retain_initial("no_redistributable_time")
 
-    previous_config = getattr(
-        comp, "_continuous_completeness_config", None
-    )
+    previous_config = getattr(comp, "_continuous_completeness_config", None)
 
     try:
         comp.configure_continuous_completeness(
@@ -1607,16 +1844,11 @@ def refine_probability_allocation(
         )
 
         result = minimize(
-            lambda t: self.life_expected_yield_objective(
-                t, indices, mode
-            ),
+            lambda t: self.life_expected_yield_objective(t, indices, mode),
             t0,
             jac=True,
             method="SLSQP",
-            bounds=[
-                (float(lo), upper)
-                for lo in lower
-            ],
+            bounds=[(float(lo), upper) for lo in lower],
             constraints={
                 "type": "ineq",
                 "fun": lambda t: available - t.sum(),
@@ -1663,13 +1895,9 @@ def refine_probability_allocation(
     candidate = initial_days.copy()
     candidate[indices] = optimized
 
-    original_probability = exact_joint_probability(
-        initial_days, thresholds
-    )
+    original_probability = exact_joint_probability(initial_days, thresholds)
 
-    candidate_probability = exact_joint_probability(
-        candidate, thresholds
-    )
+    candidate_probability = exact_joint_probability(candidate, thresholds)
 
     diagnostics["initial_probability"] = original_probability
     diagnostics["candidate_probability"] = candidate_probability
@@ -1686,9 +1914,7 @@ def refine_probability_allocation(
             continuous=False,
         )
 
-        return float(
-            np.sum(statistics["expected_detections"])
-        )
+        return float(np.sum(statistics["expected_detections"]))
 
     initial_yield = exact_expected_yield(t0)
     candidate_yield = exact_expected_yield(optimized)
@@ -1740,9 +1966,7 @@ def allocate_ayo(
         raise ValueError("Objective must be E or P.")
 
     if objective == "P":
-        _, thresholds = _joint_probability_inputs(
-            np.zeros(n), thresholds
-        )
+        _, thresholds = _joint_probability_inputs(np.zeros(n), thresholds)
 
     if n != len(options) or not np.isfinite(budget) or budget < 0:
         raise ValueError("Invalid AYO inputs.")
@@ -1765,13 +1989,18 @@ def allocate_ayo(
     coefficients = np.stack([c.c for c in curves], axis=-1)
     ids = np.arange(n)
     order = None
-    individual_caps = (np.full(n, upper) if windows is None else
-                       window_caps(windows, budget, overhead, multiplier, upper))
+    individual_caps = (
+        np.full(n, upper)
+        if windows is None
+        else window_caps(windows, budget, overhead, multiplier, upper)
+    )
 
     def reachable_caps(t):
         if windows is None:
             return individual_caps
-        return ordered_window_caps(t, order, windows, budget, overhead, multiplier, upper)
+        return ordered_window_caps(
+            t, order, windows, budget, overhead, multiplier, upper
+        )
 
     def smooth(t, derivative=False):
         seconds = np.clip(t * 86400.0, edges[0], edges[-1])
@@ -1786,9 +2015,7 @@ def allocate_ayo(
 
     def smooth_total(t):
         if objective == "P":
-            return smooth_joint_probability(
-                t, thresholds, step
-            )[0]
+            return smooth_joint_probability(t, thresholds, step)[0]
 
         return float(smooth(t).sum())
 
@@ -1821,21 +2048,30 @@ def allocate_ayo(
         active = np.flatnonzero(t > 0)
 
         if objective == "P":
-            _, _, losses = smooth_joint_probability(
-                t, thresholds, step
-            )
+            _, _, losses = smooth_joint_probability(t, thresholds, step)
         else:
             losses = smooth(t)
 
-        efficiency = losses[active] / (
-            overhead + multiplier * t[active]
-        )
+        efficiency = losses[active] / (overhead + multiplier * t[active])
 
         if windows is not None and objective == "P":
-            e = np.array([options[i][1][np.searchsorted(options[i][0], t[i], side="right")-1]
-                          if np.searchsorted(options[i][0], t[i], side="right") else 0.
-                          for i in active])
-            victim = active[np.lexsort((active, e/(overhead+multiplier*t[active]), efficiency))[0]]
+            e = np.array(
+                [
+                    (
+                        options[i][1][
+                            np.searchsorted(options[i][0], t[i], side="right") - 1
+                        ]
+                        if np.searchsorted(options[i][0], t[i], side="right")
+                        else 0.0
+                    )
+                    for i in active
+                ]
+            )
+            victim = active[
+                np.lexsort(
+                    (active, e / (overhead + multiplier * t[active]), efficiency)
+                )[0]
+            ]
         else:
             victim = active[np.argmin(efficiency)]
         t[victim] = 0.0
@@ -1850,22 +2086,16 @@ def allocate_ayo(
         for i in np.flatnonzero(active):
             times, rewards, _ = options[i]
 
-            current = np.searchsorted(
-                times, t[i], side="right"
-            )
+            current = np.searchsorted(times, t[i], side="right")
 
             reachable = min(caps[i], t[i] + remaining)
 
-            stop = np.searchsorted(
-                times, reachable, side="right"
-            )
+            stop = np.searchsorted(times, reachable, side="right")
 
             if stop <= current:
                 continue
 
-            current_reward = (
-                rewards[current - 1] if current else 0.0
-            )
+            current_reward = rewards[current - 1] if current else 0.0
 
             for j in range(current, stop):
                 delta_time = times[j] - t[i]
@@ -1891,7 +2121,11 @@ def allocate_ayo(
 
         previous = t[best_target]
         t[best_target] = best_time
-        if windows is not None and pack_window_order(t, order, windows, budget, overhead, multiplier) is None:
+        if (
+            windows is not None
+            and pack_window_order(t, order, windows, budget, overhead, multiplier)
+            is None
+        ):
             t[best_target] = previous
             return False
         return True
@@ -1913,10 +2147,7 @@ def allocate_ayo(
 
             uncovered = thresholds[i, ~covered]
 
-            feasible = uncovered[
-                (uncovered > t[i])
-                & (uncovered <= reachable)
-            ]
+            feasible = uncovered[(uncovered > t[i]) & (uncovered <= reachable)]
 
             times, counts = np.unique(
                 feasible,
@@ -1945,7 +2176,11 @@ def allocate_ayo(
 
         previous = t[best_target]
         t[best_target] = best_time
-        if windows is not None and pack_window_order(t, order, windows, budget, overhead, multiplier) is None:
+        if (
+            windows is not None
+            and pack_window_order(t, order, windows, budget, overhead, multiplier)
+            is None
+        ):
             t[best_target] = previous
             return False
         return True
@@ -1970,9 +2205,7 @@ def allocate_ayo(
                     axis=0,
                 )
 
-                reachable = np.minimum(
-                    caps, t + remaining
-                )
+                reachable = np.minimum(caps, t + remaining)
 
                 probability_gain_possible = np.any(
                     active[:, None]
@@ -1981,16 +2214,12 @@ def allocate_ayo(
                 )
 
                 if not probability_gain_possible:
-                    if extend_expected_yield(
-                        t, active, remaining
-                    ):
+                    if extend_expected_yield(t, active, remaining):
                         continue
 
                     break
 
-                _, gradient, _ = smooth_joint_probability(
-                    t, thresholds, step
-                )
+                _, gradient, _ = smooth_joint_probability(t, thresholds, step)
             else:
                 gradient = smooth(t, derivative=True)
 
@@ -1999,13 +2228,9 @@ def allocate_ayo(
             i = int(np.argmax(gradient))
             if gradient[i] <= 0:
                 if objective == "P":
-                    extended = extend_probability(
-                        t, active, remaining
-                    )
+                    extended = extend_probability(t, active, remaining)
                 else:
-                    extended = extend_expected_yield(
-                        t, active, remaining
-                    )
+                    extended = extend_expected_yield(t, active, remaining)
 
                 if extended:
                     continue
@@ -2017,9 +2242,15 @@ def allocate_ayo(
                 t[i] += increments[i]
                 continue
             t[i] = min(t[i] + increments[i], caps[i])
-            if pack_window_order(t, order, windows, budget, overhead, multiplier) is None:
+            if (
+                pack_window_order(t, order, windows, budget, overhead, multiplier)
+                is None
+            ):
                 t[i] = np.nextafter(t[i], previous)
-                if pack_window_order(t, order, windows, budget, overhead, multiplier) is None:
+                if (
+                    pack_window_order(t, order, windows, budget, overhead, multiplier)
+                    is None
+                ):
                     t[i] = previous
                     break
         return t
@@ -2029,7 +2260,9 @@ def allocate_ayo(
     grid_yield = np.stack([c(edges[1:]) for c in curves])
     grid_rates = grid_yield / (overhead + multiplier * positive)
     if windows is not None:
-        grid_rates = np.where(positive[None,:] <= individual_caps[:,None], grid_rates, 0.)
+        grid_rates = np.where(
+            positive[None, :] <= individual_caps[:, None], grid_rates, 0.0
+        )
     j = np.argmax(grid_rates, axis=1)
     t = positive[j].copy()
     t[grid_rates[ids, j] <= 0] = 0.0
@@ -2076,8 +2309,10 @@ def allocate_ayo(
 # Greedy - Reference policy
 # ============================================================
 
+
 def select_greedy_reference(actions, config):
     """Select a target by the existing Greedy reference policy."""
+
     def greedy_rank(action):
         sInd, exposure, cost, reward = action
 
@@ -2106,6 +2341,7 @@ def select_greedy_reference(actions, config):
 # Random - Reference policy
 # ============================================================
 
+
 def select_random_reference(actions, config):
     """Select a feasible target using randomized priority."""
     priority = config["random_priority"]
@@ -2117,19 +2353,157 @@ def select_random_reference(actions, config):
 
 
 # ============================================================
+# LinearJ - Detection-only cumulative transition cost
+# ============================================================
+
+
+def select_linearj(actions, config, visited):
+    """Select the first target of a minimum-cost LinearJ traversal.
+
+    This is a LIFE-specific adaptation of the upstream EXOSIMS
+    linearJScheduler_det_only target-selection algorithm.
+
+    Parameters
+    ----------
+    actions : sequence of tuple
+        Currently feasible observations. Each action contains
+        (star_index, exposure, cost, reward), where exposure and
+        cost are expressed in days.
+    config : dict
+        LIFE chronological scheduling configuration containing
+        the objective, traversal depth and planning information.
+    visited : collection of int
+        Indices of targets already observed during the mission.
+
+    Returns
+    -------
+    tuple or None
+        First observation of the selected hypothetical traversal,
+        or None if no feasible observation exists.
+
+    Notes
+    -----
+    The default traversal depth is two, corresponding to the
+    two-transition search in upstream EXOSIMS LinearJ.
+
+    Unlike the upstream implementation, transition rewards are
+    defined using expected planet yield (E) or marginal joint
+    detection probability (P).
+
+    Integration times are fixed before target selection.
+    Slew costs, revisits and characterization are excluded.
+
+    All candidates satisfy the current visibility constraints.
+    Future observation epochs and visibility windows are not
+    propagated during hypothetical traversal.
+
+    The search maximizes cumulative reward, not reward per unit
+    time. Only the first observation is executed.
+
+    Probability coverage is updated hypothetically along each
+    traversal without modifying the actual mission coverage.
+
+    Traversals are evaluated exactly. Computational cost can
+    increase rapidly with depth for the probability objective.
+    """
+    if not actions:
+        return None
+
+    objective = config["objective"]
+    depth = config.get("linearj_depth", 2)
+
+    if objective not in ("E", "P"):
+        raise ValueError("LinearJ objective must be E or P.")
+
+    if isinstance(depth, bool) or not isinstance(depth, (int, np.integer)) or depth < 1:
+        raise ValueError("LinearJ traversal depth must be a positive integer.")
+
+    candidates = sorted(
+        actions,
+        key=lambda action: (
+            -action[3],
+            action[2],
+            action[0],
+            action[1],
+        ),
+    )
+
+    # Match upstream LinearJ's initial-observation special case.
+    if not visited or len(candidates) == 1:
+        return candidates[0]
+
+    depth = min(depth, len(candidates))
+
+    # With destination-only additive rewards and no slew costs,
+    # the E-optimal traversal contains the highest-reward targets.
+    # Its first target is selected by immediate reward, followed
+    # by deterministic cost and target-index tie-breaking.
+    if objective == "E" or depth == 1:
+        return candidates[0]
+
+    covered = np.asarray(config["covered"], dtype=bool)
+
+    # Restrict hypothetical coverage to universes not already
+    # covered by previous actual observations.
+    uncovered = ~covered
+
+    masks = [
+        (config["coverage_thresholds"][action[0]] <= action[1])[uncovered]
+        for action in candidates
+    ]
+
+    best_score = -1
+    best_first = None
+
+    def search(start, remaining, coverage, first):
+        """Evaluate distinct target combinations recursively."""
+        nonlocal best_score, best_first
+
+        if remaining == 0:
+            score = int(np.count_nonzero(coverage))
+
+            if score > best_score:
+                best_score = score
+                best_first = first
+
+            return
+
+        # The joint coverage objective is independent of the
+        # hypothetical observation order. Enumerating combinations
+        # avoids evaluating equivalent target permutations.
+        stop = len(candidates) - remaining + 1
+
+        for index in range(start, stop):
+            next_coverage = coverage | masks[index]
+
+            search(
+                index + 1,
+                remaining - 1,
+                next_coverage,
+                index if first is None else first,
+            )
+
+    search(
+        0,
+        depth,
+        np.zeros(np.count_nonzero(uncovered), dtype=bool),
+        None,
+    )
+
+    return candidates[best_first]
+
+
+# ============================================================
 # Lookahead - Bounded beam search
 # ============================================================
 
-def select_lookahead(
-    self, now, visited, config, *, expected_yield=False
-):
+
+def select_lookahead(self, now, visited, config, *, expected_yield=False):
     """Run bounded beam search for expected yield or joint probability."""
     # State: time, visited targets, reward, first action, coverage.
     coverage = None if expected_yield else config.get("covered")
 
-    beam = [
-        (now, frozenset(visited), 0.0, None, coverage)
-    ]
+    beam = [(now, frozenset(visited), 0.0, None, coverage)]
 
     terminal = []
 
@@ -2156,9 +2530,7 @@ def select_lookahead(
 
             if not actions:
                 if first is not None:
-                    terminal.append(
-                        (current, used, reward, first, covered)
-                    )
+                    terminal.append((current, used, reward, first, covered))
 
                 continue
 
@@ -2168,14 +2540,9 @@ def select_lookahead(
                 next_covered = covered
 
                 if covered is not None:
-                    detected = (
-                        config["coverage_thresholds"][sInd]
-                        <= exposure
-                    )
+                    detected = config["coverage_thresholds"][sInd] <= exposure
 
-                    gain = mission_reward(
-                        detected, "P", covered
-                    )
+                    gain = mission_reward(detected, "P", covered)
 
                     # Each hypothetical branch receives its own mask.
                     next_covered = covered | detected
@@ -2210,6 +2577,7 @@ def select_lookahead(
 # Shared chronological policy configuration
 # ============================================================
 
+
 def configure_life_chronological_policy(
     self,
     policy="lookahead",
@@ -2220,11 +2588,16 @@ def configure_life_chronological_policy(
     objective="E",
     slsqp_static_opt_times=False,
     recover_unused_time=False,
+    linearj_depth=2,
 ):
     """Configure a chronological LIFE scheduling policy.
 
-    Greedy and randomized scheduling use fixed reference integration
-    times and differ only in their target selection criteria.
+    Greedy, randomized and LinearJ scheduling use fixed reference
+    integration times and differ in their target selection criteria.
+
+    LinearJ minimizes cumulative transition cost using the currently
+    feasible target candidates. Its traversal depth is controlled by
+    linearj_depth, which defaults to two as in upstream EXOSIMS.
     Allocation-based policies use common visibility and resource
     filtering.
     SLSQP defaults to dynamic warm-start reoptimization, as upstream does.
@@ -2233,9 +2606,16 @@ def configure_life_chronological_policy(
     (marginal joint P for the extension).
     """
     if policy not in (
-        "greedy", "lookahead", "random",
-        "slsqp", "ayo", "lifesimft_greedy",
-        "lifesimft_greedy_window", "ayo_window", "slsqp_window",
+        "greedy",
+        "lookahead",
+        "random",
+        "linearj",
+        "slsqp",
+        "ayo",
+        "lifesimft_greedy",
+        "lifesimft_greedy_window",
+        "ayo_window",
+        "slsqp_window",
     ):
         raise ValueError("Unknown LIFE scheduling policy.")
 
@@ -2243,8 +2623,14 @@ def configure_life_chronological_policy(
         raise ValueError("Objective must be E or P.")
 
     if objective == "P" and policy not in (
-        "lifesimft_greedy", "lookahead", "slsqp", "ayo",
-        "lifesimft_greedy_window", "ayo_window", "slsqp_window",
+        "lifesimft_greedy",
+        "lookahead",
+        "slsqp",
+        "ayo",
+        "lifesimft_greedy_window",
+        "ayo_window",
+        "slsqp_window",
+        "linearj",
     ):
         raise NotImplementedError(
             "P optimization is not yet implemented for this policy."
@@ -2265,16 +2651,26 @@ def configure_life_chronological_policy(
     config["policy"] = policy
     config["objective"] = objective
 
+    if policy == "linearj":
+        if (
+            isinstance(linearj_depth, bool)
+            or not isinstance(linearj_depth, (int, np.integer))
+            or linearj_depth < 1
+        ):
+            raise ValueError("LinearJ traversal depth must be a positive integer.")
+
+        config["linearj_depth"] = int(linearj_depth)
+
     if objective == "P":
-        thresholds = np.stack([
-            np.min(matrix, axis=1, initial=np.inf)
-            for matrix in config["planning_matrices"]
-        ])
+        thresholds = np.stack(
+            [
+                np.min(matrix, axis=1, initial=np.inf)
+                for matrix in config["planning_matrices"]
+            ]
+        )
 
         config["coverage_thresholds"] = thresholds
-        config["covered"] = np.zeros(
-            thresholds.shape[1], dtype=bool
-        )
+        config["covered"] = np.zeros(thresholds.shape[1], dtype=bool)
 
     if not isinstance(recover_unused_time, (bool, np.bool_)):
         raise ValueError("Recovery configuration must be boolean.")
@@ -2282,28 +2678,23 @@ def configure_life_chronological_policy(
     if recover_unused_time:
         if not (
             policy in ("ayo", "lifesimft_greedy")
-            or (
-                policy == "slsqp"
-                and not slsqp_static_opt_times
-            )
+            or (policy == "slsqp" and not slsqp_static_opt_times)
         ):
-            raise ValueError(
-                "Recovery is not supported for this policy."
-            )
+            raise ValueError("Recovery is not supported for this policy.")
 
         config["recovery_options"] = config["options"].copy()
         config["recovery_visits"] = []
 
         if objective == "P":
-            thresholds = np.stack([
-                np.min(matrix, axis=1, initial=np.inf)
-                for matrix in config["planning_matrices"]
-            ])
+            thresholds = np.stack(
+                [
+                    np.min(matrix, axis=1, initial=np.inf)
+                    for matrix in config["planning_matrices"]
+                ]
+            )
 
             config["coverage_thresholds"] = thresholds
-            config["recovery_covered"] = np.zeros(
-                thresholds.shape[1], dtype=bool
-            )
+            config["recovery_covered"] = np.zeros(thresholds.shape[1], dtype=bool)
 
     TL = self.TargetList
     comp = self.Completeness
@@ -2312,7 +2703,7 @@ def configure_life_chronological_policy(
     if policy == "lookahead":
         return
 
-    if policy in ("greedy", "random"):
+    if policy in ("greedy", "random", "linearj"):
         if policy == "random":
             rng = np.random.default_rng(random_seed)
             config["random_priority"] = rng.permutation(TL.nStars)
@@ -2338,26 +2729,16 @@ def configure_life_chronological_policy(
                 or exposure <= 0
                 or exposure > config["cutoff"]
             ):
-                options.append(
-                    (np.empty(0), np.empty(0), np.empty(0))
-                )
+                options.append((np.empty(0), np.empty(0), np.empty(0)))
                 continue
 
-            reward = float(
-                np.count_nonzero(matrix <= exposure)
-                / matrix.shape[0]
-            )
+            reward = float(np.count_nonzero(matrix <= exposure) / matrix.shape[0])
 
             if reward <= 0:
-                options.append(
-                    (np.empty(0), np.empty(0), np.empty(0))
-                )
+                options.append((np.empty(0), np.empty(0), np.empty(0)))
                 continue
 
-            cost = (
-                config["overhead"]
-                + config["multiplier"] * exposure
-            )
+            cost = config["overhead"] + config["multiplier"] * exposure
 
             options.append(
                 (
@@ -2382,10 +2763,7 @@ def configure_life_chronological_policy(
             self.koMaps[mode["syst"]["name"]],
         )
 
-        matrices = [
-            matrix + 1e-10
-            for matrix in config["planning_matrices"]
-        ]
+        matrices = [matrix + 1e-10 for matrix in config["planning_matrices"]]
 
         allocation, visits = allocate_windowed_greedy(
             matrices,
@@ -2395,53 +2773,91 @@ def configure_life_chronological_policy(
             overhead=overhead,
             multiplier=multiplier,
             cutoff=config["cutoff"],
-            star_ids=[
-                comp.PlanetPopulation.get_ppop_star_id(name)
-                for name in TL.Name
-            ],
+            star_ids=[comp.PlanetPopulation.get_ppop_star_id(name) for name in TL.Name],
         )
 
         config["windowed_visits"] = visits
 
     elif policy in ("ayo_window", "slsqp_window"):
-        windows = windows_from_keepout(config["grid"], self.koMaps[mode["syst"]["name"]])
-        upper = min(config["cutoff"], (budget-overhead)/multiplier)
+        windows = windows_from_keepout(
+            config["grid"], self.koMaps[mode["syst"]["name"]]
+        )
+        upper = min(config["cutoff"], (budget - overhead) / multiplier)
         allocation, visits = np.zeros(TL.nStars), ()
         if upper > 0:
             matrices = config["planning_matrices"]
             thresholds = config.get("coverage_thresholds")
-            fits = [comp._fit_detection_curves(comp.get_ppop_detection_times(TL, i, mode),
-                     upper*86400., n_bins) for i in range(TL.nStars)]
+            fits = [
+                comp._fit_detection_curves(
+                    comp.get_ppop_detection_times(TL, i, mode), upper * 86400.0, n_bins
+                )
+                for i in range(TL.nStars)
+            ]
             if policy == "ayo_window":
-                name = "expected_detections" if objective == "E" else "probability_at_least_one"
-                allocation, visits = allocate_ayo([f[name][0] for f in fits],
-                    config["options"], budget, overhead, multiplier, objective=objective,
-                    thresholds=thresholds, windows=windows)
+                name = (
+                    "expected_detections"
+                    if objective == "E"
+                    else "probability_at_least_one"
+                )
+                allocation, visits = allocate_ayo(
+                    [f[name][0] for f in fits],
+                    config["options"],
+                    budget,
+                    overhead,
+                    multiplier,
+                    objective=objective,
+                    thresholds=thresholds,
+                    windows=windows,
+                )
                 # Zero exact-reward reservations are not dispatched.
-                for i,m in enumerate(matrices):
+                for i, m in enumerate(matrices):
                     if not np.any(m <= allocation[i]):
-                        allocation[i] = 0.
-                visits = pack_window_order(allocation, [v.star for v in visits],
-                                           windows, budget, overhead, multiplier)
+                        allocation[i] = 0.0
+                visits = pack_window_order(
+                    allocation,
+                    [v.star for v in visits],
+                    windows,
+                    budget,
+                    overhead,
+                    multiplier,
+                )
             else:
                 wc = (windows, matrices, budget, overhead, multiplier, config["cutoff"])
+
                 def solve_windowed(kind):
                     local_thresholds = thresholds if kind == "P" else None
                     seed = initialize_life_slsqp(
-                        self, budget*u.day, mode, n_bins=n_bins,
-                        objective=kind, thresholds=local_thresholds,
+                        self,
+                        budget * u.day,
+                        mode,
+                        n_bins=n_bins,
+                        objective=kind,
+                        thresholds=local_thresholds,
                         window_config=wc,
                     ).to_value(u.day)
                     seed, order = repair_window_seed(
-                        seed, matrices, windows, budget,
-                        overhead, multiplier, config["cutoff"],
-                        kind, local_thresholds,
+                        seed,
+                        matrices,
+                        windows,
+                        budget,
+                        overhead,
+                        multiplier,
+                        config["cutoff"],
+                        kind,
+                        local_thresholds,
                     )
                     return refine_windowed_slsqp(
-                        seed, order, matrices,
+                        seed,
+                        order,
+                        matrices,
                         [f["expected_detections"][0] for f in fits],
-                        windows, budget, overhead, multiplier,
-                        config["cutoff"], kind, local_thresholds,
+                        windows,
+                        budget,
+                        overhead,
+                        multiplier,
+                        config["cutoff"],
+                        kind,
+                        local_thresholds,
                     )
 
                 allocation, visits, records = solve_windowed(objective)
@@ -2500,10 +2916,7 @@ def configure_life_chronological_policy(
     elif policy == "lifesimft_greedy":
         # Use the same threshold margin as chronological Lookahead
         # to avoid losing detections through unit-conversion roundoff.
-        matrices = [
-            matrix + 1e-10
-            for matrix in config["planning_matrices"]
-        ]
+        matrices = [matrix + 1e-10 for matrix in config["planning_matrices"]]
 
         allocation = allocate_greedy(
             matrices,
@@ -2512,10 +2925,7 @@ def configure_life_chronological_policy(
             overhead=overhead,
             multiplier=multiplier,
             cutoff=config["cutoff"],
-            star_ids=[
-                comp.PlanetPopulation.get_ppop_star_id(name)
-                for name in TL.Name
-            ],
+            star_ids=[comp.PlanetPopulation.get_ppop_star_id(name) for name in TL.Name],
         )
 
     elif policy == "slsqp":
@@ -2527,10 +2937,12 @@ def configure_life_chronological_policy(
             ).to_value(u.day)
 
         else:
-            thresholds = np.stack([
-                np.min(matrix, axis=1, initial=np.inf)
-                for matrix in config["planning_matrices"]
-            ])
+            thresholds = np.stack(
+                [
+                    np.min(matrix, axis=1, initial=np.inf)
+                    for matrix in config["planning_matrices"]
+                ]
+            )
 
             allocation = self.optimize_life_expected_yield(
                 budget * u.day,
@@ -2550,9 +2962,7 @@ def configure_life_chronological_policy(
             ).to_value(u.day)
 
             matrices = config["planning_matrices"]
-            primary_score = exact_window_score(
-                allocation, matrices, "P", thresholds
-            )
+            primary_score = exact_window_score(allocation, matrices, "P", thresholds)
 
             if primary_score[0] == 1.0:
                 diagnostic_names = (
@@ -2564,8 +2974,7 @@ def configure_life_chronological_policy(
 
                 missing = object()
                 primary_diagnostics = {
-                    name: getattr(self, name, missing)
-                    for name in diagnostic_names
+                    name: getattr(self, name, missing) for name in diagnostic_names
                 }
 
                 try:
@@ -2576,8 +2985,7 @@ def configure_life_chronological_policy(
                     ).to_value(u.day)
 
                     secondary_diagnostics = {
-                        name: getattr(self, name, None)
-                        for name in diagnostic_names
+                        name: getattr(self, name, None) for name in diagnostic_names
                     }
 
                 finally:
@@ -2638,10 +3046,12 @@ def configure_life_chronological_policy(
         thresholds = None
 
         if objective == "P":
-            thresholds = np.stack([
-                np.min(matrix, axis=1, initial=np.inf)
-                for matrix in config["planning_matrices"]
-            ])
+            thresholds = np.stack(
+                [
+                    np.min(matrix, axis=1, initial=np.inf)
+                    for matrix in config["planning_matrices"]
+                ]
+            )
 
         allocation = allocate_ayo(
             curves,
@@ -2661,9 +3071,7 @@ def configure_life_chronological_policy(
     ):
         raise RuntimeError("Invalid LIFE allocation.")
 
-    charged = multiplier * np.sum(allocation) + overhead * np.count_nonzero(
-        allocation
-    )
+    charged = multiplier * np.sum(allocation) + overhead * np.count_nonzero(allocation)
 
     if charged > budget + 1e-9:
         raise RuntimeError("LIFE allocation exceeded the budget.")
@@ -2681,7 +3089,6 @@ def configure_life_chronological_policy(
         if not isinstance(random_seed, (int, np.integer)) or random_seed < 0:
             raise ValueError("SLSQP tie seed must be a nonnegative integer.")
         config["slsqp_random_seed"] = int(random_seed)
-
 
     statistics = comp.get_ppop_detection_statistics(
         allocation * u.day,
@@ -2736,19 +3143,20 @@ def select_slsqp_target(actions, config, visited):
     if not candidates:
         return None
     maximum = max(a[3] for a in candidates)
-    ties = sorted((a for a in candidates if a[3] == maximum),
-                  key=lambda a: (a[0], a[1]))
+    ties = sorted(
+        (a for a in candidates if a[3] == maximum), key=lambda a: (a[0], a[1])
+    )
     if len(ties) == 1:
         return ties[0]
-    rng = np.random.default_rng(np.random.SeedSequence(
-        [config["slsqp_random_seed"], *sorted(int(i) for i in visited)]
-    ))
+    rng = np.random.default_rng(
+        np.random.SeedSequence(
+            [config["slsqp_random_seed"], *sorted(int(i) for i in visited)]
+        )
+    )
     return ties[int(rng.integers(len(ties)))]
 
 
-def slsqp_dynamic_actions(
-    self, now, visited, *, commit=False, expected_yield=False
-):
+def slsqp_dynamic_actions(self, now, visited, *, commit=False, expected_yield=False):
     """Reoptimize eligible start-visible targets, then apply full keepout.
 
     This mirrors upstream calc_targ_intTime's warm-start solve. Previewing a
@@ -2772,8 +3180,14 @@ def slsqp_dynamic_actions(
         return []
     warm = config["slsqp_warm_allocation"]
     eligible = config["slsqp_eligible"]
-    indices = np.array([i for i in np.flatnonzero(eligible)
-                        if i not in visited and last_good[i] >= lo], dtype=int)
+    indices = np.array(
+        [
+            i
+            for i in np.flatnonzero(eligible)
+            if i not in visited and last_good[i] >= lo
+        ],
+        dtype=int,
+    )
     if indices.size == 0 or not np.any(warm[indices] > 0):
         return []
     # Keep preview metadata private as well as warm-start state. A failed solve
@@ -2782,10 +3196,15 @@ def slsqp_dynamic_actions(
     previous = getattr(self, "_life_slsqp_optimization", sentinel)
     try:
         refined = refine_life_slsqp(
-            self, remaining * u.day, config["mode"], warm * u.day,
-            n_bins=config["slsqp_n_bins"], objective=objective,
+            self,
+            remaining * u.day,
+            config["mode"],
+            warm * u.day,
+            n_bins=config["slsqp_n_bins"],
+            objective=objective,
             thresholds=config.get("coverage_thresholds"),
-            candidate_indices=indices, covered=covered,
+            candidate_indices=indices,
+            covered=covered,
         ).to_value(u.day)
     finally:
         if not commit:
@@ -2806,17 +3225,14 @@ def slsqp_dynamic_actions(
             matrix = config["planning_matrices"][i]
             reward = float(np.count_nonzero(matrix <= exposure) / matrix.shape[0])
         else:
-            reward = mission_reward(config["coverage_thresholds"][i] <= exposure,
-                                    "P", covered)
+            reward = mission_reward(
+                config["coverage_thresholds"][i] <= exposure, "P", covered
+            )
         if reward > 0:
             actions.append((int(i), exposure, overhead + multiplier * exposure, reward))
 
     if commit and (
-        actions
-        or (
-            config["objective"] == "E"
-            and "recovery_options" not in config
-        )
+        actions or (config["objective"] == "E" and "recovery_options" not in config)
     ):
         warm[indices] = refined[indices]
 
@@ -2831,10 +3247,10 @@ def slsqp_probability_gain_possible(self, now, visited):
     if covered is None or np.all(covered):
         return False
 
-    indices = np.array([
-        i for i in np.flatnonzero(config["slsqp_eligible"])
-        if i not in visited
-    ], dtype=int)
+    indices = np.array(
+        [i for i in np.flatnonzero(config["slsqp_eligible"]) if i not in visited],
+        dtype=int,
+    )
 
     if indices.size == 0:
         return False
@@ -2854,10 +3270,12 @@ def slsqp_probability_gain_possible(self, now, visited):
     overhead = config["overhead"]
     multiplier = config["multiplier"]
 
-    epochs = np.concatenate((
-        [now],
-        grid[(grid > now + 1e-9) & (grid < config["end"])],
-    ))
+    epochs = np.concatenate(
+        (
+            [now],
+            grid[(grid > now + 1e-9) & (grid < config["end"])],
+        )
+    )
 
     for epoch in epochs:
         start = epoch + overhead
@@ -2882,27 +3300,20 @@ def slsqp_probability_gain_possible(self, now, visited):
             (end - start - 1e-9) / multiplier,
         )
 
-        if np.any(
-            (last_good >= lo)
-            & (required <= capacity)
-        ):
+        if np.any((last_good >= lo) & (required <= capacity)):
             return True
 
     return False
 
 
-def slsqp_future_actions(
-    self, now, visited, *, expected_yield=False
-):
+def slsqp_future_actions(self, now, visited, *, expected_yield=False):
     """Preview only strictly future epochs after the actual failed decision."""
     config = self._life_lookahead_config
     remaining = config["slsqp_eligible"] & (config["slsqp_warm_allocation"] > 0)
     if not any(i not in visited for i in np.flatnonzero(remaining)):
         return None, []
     if not expected_yield and "covered" in config:
-        if not slsqp_probability_gain_possible(
-            self, now, visited
-        ):
+        if not slsqp_probability_gain_possible(self, now, visited):
             return None, []
     for epoch in config["grid"]:
         if epoch <= now + 1e-9:
@@ -2921,9 +3332,7 @@ def slsqp_future_actions(
     return None, []
 
 
-def recovery_future_actions(
-    self, now, visited, *, objective=None
-):
+def recovery_future_actions(self, now, visited, *, objective=None):
     """Find productive observations outside the initial allocation."""
     config = self._life_lookahead_config
 
@@ -2933,28 +3342,22 @@ def recovery_future_actions(
         return None, []
 
     if not any(
-        i not in visited and option[0].size > 0
-        for i, option in enumerate(options)
+        i not in visited and option[0].size > 0 for i, option in enumerate(options)
     ):
         return None, []
 
     grid = config["grid"]
 
-    epochs = np.concatenate((
-        [now],
-        grid[
-            (grid > now + 1e-9)
-            & (grid < config["end"])
-        ],
-    ))
+    epochs = np.concatenate(
+        (
+            [now],
+            grid[(grid > now + 1e-9) & (grid < config["end"])],
+        )
+    )
 
     covered = config.get("recovery_covered")
 
-    if (
-        objective != "E"
-        and covered is not None
-        and not np.all(covered)
-    ):
+    if objective != "E" and covered is not None and not np.all(covered):
         for epoch in epochs:
             actions = self._life_lookahead_actions(
                 float(epoch),
@@ -2983,9 +3386,7 @@ def recovery_future_actions(
     return None, []
 
 
-def slsqp_recovery_actions(
-    self, now, visited, *, commit=False
-):
+def slsqp_recovery_actions(self, now, visited, *, commit=False):
     """Search primary and recovery actions in objective order."""
     config = self._life_lookahead_config
 
@@ -3088,11 +3489,7 @@ def static_probability_actions(self, now, visited):
 def next_windowed_visit(config, visited):
     """Return the first unexecuted reserved observation."""
     return next(
-        (
-            visit
-            for visit in config["windowed_visits"]
-            if visit.star not in visited
-        ),
+        (visit for visit in config["windowed_visits"] if visit.star not in visited),
         None,
     )
 
@@ -3112,21 +3509,15 @@ def _life_lookahead_search(self, now, visited):
             return None
 
         if now > visit.departure + 1e-9:
-            raise RuntimeError(
-                "Visibility-aware scheduler missed a reserved visit."
-            )
+            raise RuntimeError("Visibility-aware scheduler missed a reserved visit.")
 
         matrix = config["planning_matrices"][visit.star]
 
-        reward = float(
-            np.count_nonzero(matrix <= visit.exposure)
-            / matrix.shape[0]
-        )
+        reward = float(np.count_nonzero(matrix <= visit.exposure) / matrix.shape[0])
 
         if config["objective"] == "P":
             marginal = mission_reward(
-                config["coverage_thresholds"][visit.star]
-                <= visit.exposure,
+                config["coverage_thresholds"][visit.star] <= visit.exposure,
                 "P",
                 config["covered"],
             )
@@ -3137,13 +3528,13 @@ def _life_lookahead_search(self, now, visited):
         return (
             visit.star,
             visit.exposure,
-            config["overhead"]
-            + config["multiplier"] * visit.exposure,
+            config["overhead"] + config["multiplier"] * visit.exposure,
             reward,
         )
 
-    if (config.get("policy") == "slsqp"
-            and not config.get("slsqp_static_opt_times", True)):
+    if config.get("policy") == "slsqp" and not config.get(
+        "slsqp_static_opt_times", True
+    ):
 
         if "recovery_options" in config:
             epoch, actions, recovered = slsqp_recovery_actions(
@@ -3161,19 +3552,13 @@ def _life_lookahead_search(self, now, visited):
             if recovered:
                 return actions[0]
 
-            return select_slsqp_target(
-                actions, config, visited
-            )
-        actions = slsqp_dynamic_actions(
-            self, now, visited, commit=True
-        )
+            return select_slsqp_target(actions, config, visited)
+        actions = slsqp_dynamic_actions(self, now, visited, commit=True)
 
         if (
             not actions
             and config["objective"] == "P"
-            and not slsqp_probability_gain_possible(
-                self, now, visited
-            )
+            and not slsqp_probability_gain_possible(self, now, visited)
         ):
             actions = slsqp_dynamic_actions(
                 self,
@@ -3187,13 +3572,8 @@ def _life_lookahead_search(self, now, visited):
 
     policy = config.get("policy", "lookahead")
 
-    if (
-        config["objective"] == "P"
-        and policy in ("ayo", "lifesimft_greedy", "slsqp")
-    ):
-        epoch, actions, recovered = static_probability_actions(
-            self, now, visited
-        )
+    if config["objective"] == "P" and policy in ("ayo", "lifesimft_greedy", "slsqp"):
+        epoch, actions, recovered = static_probability_actions(self, now, visited)
 
         if not actions or epoch > now + 1e-9:
             return None
@@ -3201,9 +3581,7 @@ def _life_lookahead_search(self, now, visited):
         config["recovery_active"] = recovered
 
         if policy == "slsqp" and not recovered:
-            return select_slsqp_target(
-                actions, config, visited
-            )
+            return select_slsqp_target(actions, config, visited)
 
         return actions[0]
 
@@ -3213,37 +3591,61 @@ def _life_lookahead_search(self, now, visited):
     )
 
     if not actions:
-        if (
-            policy == "lookahead"
-            and config.get("objective") == "P"
-        ):
+        if policy == "linearj" and config["objective"] == "P":
+            # Preserve probability optimization if a future
+            # observation can still cover additional universes.
             _, future_actions = self._life_future_actions(
                 now,
                 visited,
             )
 
             if not future_actions:
-                return select_lookahead(
-                    self,
-                    now,
-                    visited,
-                    config,
-                    expected_yield=True,
-                ) if self._life_lookahead_actions(
+                # No remaining feasible observation can increase
+                # joint detection probability. Use expected yield
+                # as the secondary objective.
+                fallback_actions = self._life_lookahead_actions(
                     now,
                     visited,
                     expected_yield=True,
-                ) else None
+                )
 
-        if "recovery_options" in config:
-            _, planned_actions = self._life_future_actions(
-                now, visited
+                fallback_config = dict(config)
+                fallback_config["objective"] = "E"
+
+                return select_linearj(
+                    fallback_actions,
+                    fallback_config,
+                    visited,
+                )
+
+        if policy == "lookahead" and config.get("objective") == "P":
+            _, future_actions = self._life_future_actions(
+                now,
+                visited,
             )
 
-            if not planned_actions:
-                epoch, recovery_actions = recovery_future_actions(
-                    self, now, visited
+            if not future_actions:
+                return (
+                    select_lookahead(
+                        self,
+                        now,
+                        visited,
+                        config,
+                        expected_yield=True,
+                    )
+                    if self._life_lookahead_actions(
+                        now,
+                        visited,
+                        expected_yield=True,
+                    )
+                    else None
                 )
+
+        if "recovery_options" in config:
+            _, planned_actions = self._life_future_actions(now, visited)
+
+            if not planned_actions:
+                epoch, recovery_actions = recovery_future_actions(self, now, visited)
 
                 if recovery_actions and epoch <= now + 1e-9:
                     config["recovery_active"] = True
@@ -3256,6 +3658,9 @@ def _life_lookahead_search(self, now, visited):
 
     if policy == "random":
         return select_random_reference(actions, config)
+
+    if policy == "linearj":
+        return select_linearj(actions, config, visited)
 
     if policy == "slsqp":
         return select_slsqp_target(actions, config, visited)

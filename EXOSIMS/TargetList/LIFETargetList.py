@@ -482,9 +482,10 @@ class LIFETargetList(TargetList):
         temperature = float(self.Teff[sInd].to_value(u.K))
         radius = float(self.radius[sInd].to_value(u.Rsun))
         distance = float(self.dist[sInd].to_value(u.pc))
-        if not np.all(np.isfinite([temperature, radius, distance])) or min(
-            temperature, radius, distance
-        ) <= 0:
+        if (
+            not np.all(np.isfinite([temperature, radius, distance]))
+            or min(temperature, radius, distance) <= 0
+        ):
             raise ValueError("Invalid stellar inputs for LIFE HZ baseline.")
         dt = temperature - 5780.0
         flux_inner = np.polynomial.polynomial.polyval(
@@ -493,18 +494,24 @@ class LIFETargetList(TargetList):
         flux_outer = np.polynomial.polynomial.polyval(
             dt, [0.3240, 5.3221e-5, 1.4288e-9, -1.1049e-12]
         )
-        if not (np.isfinite(flux_inner) and np.isfinite(flux_outer)
-                and flux_inner > flux_outer > 0):
+        if not (
+            np.isfinite(flux_inner)
+            and np.isfinite(flux_outer)
+            and flux_inner > flux_outer > 0
+        ):
             raise ValueError("Invalid MS habitable-zone flux limits.")
-        luminosity = radius**2 * (temperature / 5780.0)**4
-        hz_center_au = 0.5 * (np.sqrt(luminosity / flux_inner)
-                              + np.sqrt(luminosity / flux_outer))
+        luminosity = radius**2 * (temperature / 5780.0) ** 4
+        hz_center_au = 0.5 * (
+            np.sqrt(luminosity / flux_inner) + np.sqrt(luminosity / flux_outer)
+        )
         theta = (hz_center_au / distance * u.arcsec).to_value(u.rad)
         raw = 0.589645 * 15e-6 / theta
         low, high = 0.0, np.inf
         ratio = float(cfg["baseline_ratio"])
-        for key, factor in (("nulling_baseline_range", 1.0),
-                            ("imaging_baseline_range", ratio)):
+        for key, factor in (
+            ("nulling_baseline_range", 1.0),
+            ("imaging_baseline_range", ratio),
+        ):
             bounds = cfg[key]
             if bounds is not None:
                 b = u.Quantity(bounds, u.m).to_value(u.m) / factor
@@ -563,6 +570,9 @@ class LIFETargetList(TargetList):
                 Integration pixel solid angles, when required.
             rotation_fractions (numpy.ndarray or None):
                 Exposure fractions for the reference rotations.
+            baseline_policy (str):
+                Reference baseline selection policy, either "fixed"
+                or "lifesim_ms_hz".
 
         Returns:
             callable:

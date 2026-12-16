@@ -79,9 +79,11 @@ class LIFECompleteness(Completeness):
         try:
             revision = subprocess.check_output(
                 [
-                    "git", "-C",
+                    "git",
+                    "-C",
                     str(Path(__file__).resolve().parent),
-                    "rev-parse", "HEAD",
+                    "rev-parse",
+                    "HEAD",
                 ],
                 text=True,
                 stderr=subprocess.DEVNULL,
@@ -122,9 +124,7 @@ class LIFECompleteness(Completeness):
         if matrix is None:
             stats["misses"] += 1
 
-            calculated = self._calculate_ppop_detection_times(
-                TL, sInd, mode
-            )
+            calculated = self._calculate_ppop_detection_times(TL, sInd, mode)
 
             matrix = cache.store(
                 inputs,
@@ -434,13 +434,9 @@ class LIFECompleteness(Completeness):
             raise ValueError("sInd must identify a valid target star.")
 
         if getattr(self, "_life_detection_cache", None) is None:
-            return self._calculate_ppop_detection_times(
-                TL, sInd, mode
-            )
+            return self._calculate_ppop_detection_times(TL, sInd, mode)
 
-        times, _ = self._get_persistent_detection_times(
-            TL, sInd, mode
-        )
+        times, _ = self._get_persistent_detection_times(TL, sInd, mode)
 
         return times
 
@@ -790,8 +786,8 @@ class LIFECompleteness(Completeness):
                 self._ppop_detection_cache[key] = times
             else:
                 if key not in self._ppop_detection_cache:
-                    self._ppop_detection_cache[key] = (
-                        self.get_ppop_detection_times(TL, int(sInd), mode)
+                    self._ppop_detection_cache[key] = self.get_ppop_detection_times(
+                        TL, int(sInd), mode
                     )
 
                 times = self._ppop_detection_cache[key]
@@ -799,10 +795,8 @@ class LIFECompleteness(Completeness):
 
             if continuous:
                 if curve_key not in self._ppop_continuous_cache:
-                    self._ppop_continuous_cache[curve_key] = (
-                        self._fit_detection_curves(
-                            times, max_seconds, n_bins
-                        )
+                    self._ppop_continuous_cache[curve_key] = self._fit_detection_curves(
+                        times, max_seconds, n_bins
                     )
                 curves = self._ppop_continuous_cache[curve_key]
                 e_curve, e_derivative = curves["expected_detections"]

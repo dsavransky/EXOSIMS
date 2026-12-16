@@ -184,8 +184,7 @@ class TestLIFECompleteness(unittest.TestCase):
         ]
 
         a, b, c = [
-            LIFECompleteness.detection_counts(matrix, 1 * u.h)
-            for matrix in matrices
+            LIFECompleteness.detection_counts(matrix, 1 * u.h) for matrix in matrices
         ]
 
         self.assertAlmostEqual(np.mean(a + b), 0.8)
@@ -851,40 +850,33 @@ class TestLIFECompleteness(unittest.TestCase):
 
         # Include a star without any planetary records.
         for index in (0, 1):
-            reference = native.get_ppop_detection_times(
-                tl, index, mode
-            )
+            reference = native.get_ppop_detection_times(tl, index, mode)
 
-            calculated = cold.get_ppop_detection_times(
-                tl, index, mode
-            )
+            calculated = cold.get_ppop_detection_times(tl, index, mode)
 
             np.testing.assert_array_equal(
                 calculated.to_value(u.s),
                 reference.to_value(u.s),
             )
 
-        self.assertEqual(
-            cold.life_detection_cache_stats["misses"], 2
-        )
+        self.assertEqual(cold.life_detection_cache_stats["misses"], 2)
 
-        with patch.object(
-            warm,
-            "_calculate_ppop_detection_times",
-            side_effect=AssertionError("Unexpected calculation"),
-        ), patch.object(
-            warm.PlanetPopulation,
-            "_load_ppop_data",
-            side_effect=AssertionError("Unexpected population loading"),
+        with (
+            patch.object(
+                warm,
+                "_calculate_ppop_detection_times",
+                side_effect=AssertionError("Unexpected calculation"),
+            ),
+            patch.object(
+                warm.PlanetPopulation,
+                "_load_ppop_data",
+                side_effect=AssertionError("Unexpected population loading"),
+            ),
         ):
             for index in (0, 1):
-                loaded = warm.get_ppop_detection_times(
-                    tl, index, mode
-                )
+                loaded = warm.get_ppop_detection_times(tl, index, mode)
 
-                reference = native.get_ppop_detection_times(
-                    tl, index, mode
-                )
+                reference = native.get_ppop_detection_times(tl, index, mode)
 
                 np.testing.assert_array_equal(
                     loaded.to_value(u.s),
@@ -903,27 +895,26 @@ class TestLIFECompleteness(unittest.TestCase):
                 )
 
                 for name in expected:
-                    np.testing.assert_array_equal(
-                        actual[name], expected[name]
-                    )
+                    np.testing.assert_array_equal(actual[name], expected[name])
 
             # Reordering must not invalidate physical matrices.
             for name in (
-                "Name", "Teff", "radius", "dist",
-                "L", "diameter", "coords",
+                "Name",
+                "Teff",
+                "radius",
+                "dist",
+                "L",
+                "diameter",
+                "coords",
             ):
                 setattr(tl, name, getattr(tl, name)[::-1])
 
             warm.get_ppop_detection_times(tl, 0, mode)
             warm.get_ppop_detection_times(tl, 1, mode)
 
-        self.assertFalse(
-            hasattr(warm.PlanetPopulation, "_ppop_data")
-        )
+        self.assertFalse(hasattr(warm.PlanetPopulation, "_ppop_data"))
 
-        self.assertEqual(
-            warm.life_detection_cache_stats["misses"], 0
-        )
+        self.assertEqual(warm.life_detection_cache_stats["misses"], 0)
 
         # Change the actual instrument configuration in place.
         mode["SNR"] *= 2
@@ -936,18 +927,12 @@ class TestLIFECompleteness(unittest.TestCase):
             reference.to_value(u.s),
         )
 
-        self.assertEqual(
-            warm.life_detection_cache_stats["misses"], 1
-        )
+        self.assertEqual(warm.life_detection_cache_stats["misses"], 1)
 
         # Verify statistics do not reuse stale in-memory entries.
-        actual = warm.get_ppop_detection_statistics(
-            10 * u.h, tl, [0], mode
-        )
+        actual = warm.get_ppop_detection_statistics(10 * u.h, tl, [0], mode)
 
-        expected = native.detection_statistics(
-            reference, 10 * u.h
-        )
+        expected = native.detection_statistics(reference, 10 * u.h)
 
         for name in expected:
             self.assertEqual(actual[name][0], expected[name])
@@ -968,11 +953,14 @@ class TestLIFECompleteness(unittest.TestCase):
             "baseline_m": 10.0,
         }
 
-        matrix = np.array([
-            [3600.0, 7200.0],
-            [1800.0, np.inf],
-            [np.inf, np.inf],
-        ], dtype=np.float64)
+        matrix = np.array(
+            [
+                [3600.0, 7200.0],
+                [1800.0, np.inf],
+                [np.inf, np.inf],
+            ],
+            dtype=np.float64,
+        )
 
         self.assertIsNone(cache.load(inputs, 3))
 

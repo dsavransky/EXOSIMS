@@ -61,7 +61,8 @@ class TestLIFETargetList(unittest.TestCase):
         tl = self.make_list()
         self.assertIsNone(tl.life_nulling_baseline_for_target(0))
         tl._life_target_baseline_config = {
-            "nulling_baseline": 14.5, "baseline_ratio": 6.0,
+            "nulling_baseline": 14.5,
+            "baseline_ratio": 6.0,
             "nulling_baseline_range": (10.0, 100.0),
             "imaging_baseline_range": None,
         }
@@ -150,7 +151,8 @@ class TestLIFETargetList(unittest.TestCase):
         )
 
         tl._life_target_baseline_config = {
-            "nulling_baseline": 20.0, "baseline_ratio": 6.0,
+            "nulling_baseline": 20.0,
+            "baseline_ratio": 6.0,
             "nulling_baseline_range": (10.0, 100.0),
             "imaging_baseline_range": None,
         }
@@ -179,8 +181,9 @@ class TestLIFETargetList(unittest.TestCase):
                 imaging_baseline_range=None,
             )
             context = adaptive(tl, i, None, None, mode, None)
-            np.testing.assert_allclose(context["collector_positions"].to_value(u.m),
-                                       expected.to_value(u.m))
+            np.testing.assert_allclose(
+                context["collector_positions"].to_value(u.m), expected.to_value(u.m)
+            )
         # Conventional scalar exozodi inputs must not alter
         # the explicitly configured reference dust level.
         legacy_JEZ = 100.0 * u.photon / (u.s * u.m**2 * u.arcsec**2)

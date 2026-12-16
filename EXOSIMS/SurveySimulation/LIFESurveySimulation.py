@@ -555,7 +555,7 @@ class LIFESurveySimulation(SurveySimulation):
                 not actions
                 and config.get("objective") == "P"
                 and (
-                    policy in ("lookahead", "linearj")
+                    policy == "lookahead"
                     or (
                         dynamic_slsqp
                         and not scheduling.slsqp_probability_gain_possible(
@@ -845,7 +845,7 @@ class LIFESurveySimulation(SurveySimulation):
         """Configure a chronological LIFE scheduling policy.
 
         Greedy and randomized scheduling use fixed reference integration
-        times. LinearJ selects cached, window-constrained exposures. Allocation-based policies
+        times. LinearJ uses windowed aHGS allocation and fixed-exposure resequencing. Allocation-based policies
         initialize exposure allocations and apply visibility
         filtering.
 

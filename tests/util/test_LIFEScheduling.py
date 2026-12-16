@@ -13,68 +13,44 @@ from EXOSIMS.util.LIFEScheduling import (
     mission_reward,
     smooth_joint_probability,
     select_linearj,
+    pack_window_order,
 )
 
 
 class TestLIFELinearJ(unittest.TestCase):
-    """Verify exposure-aware LinearJ traversal and coverage accounting."""
+    """Verify fixed-exposure sequencing preserves feasibility and allocation."""
 
-    def setUp(self):
-        self.config = {
-            "objective": "E",
-            "linearj_depth": 2,
-            "beam_width": 8,
-        }
-        self.actions = [(0, 1.0, 1.0, 0.6), (0, 3.0, 3.0, 1.0), (1, 1.0, 1.0, 0.5)]
-        self.calls = []
+    def test_preserves_allocation(self):
+        allocation = np.array([1.0, 1.0, 1.0])
+        windows = [np.array([[0.0, 3.0]])] * 3
+        matrices = [np.array([[1.0], [np.inf]]), np.ones((2, 1)), np.ones((2, 1))]
+        visits = pack_window_order(allocation, [0, 1, 2], windows, 3.0, 0.0, 1.0)
+        result = select_linearj(allocation, visits, windows, matrices, 3.0, 0.0, 1.0)
+        self.assertEqual([v.star for v in result], [1, 2, 0])
+        self.assertEqual(sum(v.exposure for v in result), 3.0)
+        self.assertEqual(result[-1].end, 3.0)
 
-    def _life_lookahead_actions(self, now, visited, **kwargs):
-        self.calls.append((now, visited))
-        return [a for a in self.actions if a[0] not in visited and now + a[2] <= 4]
-
-    def _life_future_actions(self, now, visited, **kwargs):
-        return now, self._life_lookahead_actions(now, visited, **kwargs)
-
-    def test_longer_exposure(self):
-        action = select_linearj(self, 0.0, frozenset(), self.config)
-        self.assertEqual(action, self.actions[1])
-        self.assertIn((3.0, frozenset({0})), self.calls)
-
-    def test_remaining_time(self):
-        action = select_linearj(self, 2.0, frozenset(), self.config)
-        self.assertEqual(action, self.actions[0])
-
-    def test_no_revisit(self):
-        action = select_linearj(self, 0.0, frozenset({0}), self.config)
-        self.assertEqual(action, self.actions[2])
-
-    def test_no_action(self):
-        self.assertIsNone(select_linearj(self, 4.0, frozenset(), self.config))
+    def test_urgent_window(self):
+        allocation = np.ones(2)
+        windows = [np.array([[0.0, 1.0]]), np.array([[0.0, 2.0]])]
+        matrices = [np.array([[1.0], [np.inf]]), np.ones((2, 1))]
+        visits = pack_window_order(allocation, [0, 1], windows, 2.0, 0.0, 1.0)
+        result = select_linearj(allocation, visits, windows, matrices, 2.0, 0.0, 1.0)
+        self.assertEqual(result, visits)
 
     def test_probability_union(self):
-        self.actions = [(0, 1.0, 1.0, 0.5), (1, 1.0, 1.0, 0.5), (2, 1.0, 1.0, 0.5)]
-        self.config.update(
-            objective="P",
-            covered=np.zeros(4, dtype=bool),
-            coverage_thresholds=np.array(
-                [[1, 1, np.inf, np.inf], [1, 1, np.inf, np.inf], [np.inf, np.inf, 1, 1]]
-            ),
+        allocation = np.ones(3)
+        windows = [np.array([[0.0, 3.0]])] * 3
+        matrices = [
+            np.array([[1.0], [1.0], [np.inf], [np.inf]]),
+            np.array([[1.0], [1.0], [np.inf], [np.inf]]),
+            np.array([[np.inf], [np.inf], [1.0], [1.0]]),
+        ]
+        visits = pack_window_order(allocation, [0, 1, 2], windows, 3.0, 0.0, 1.0)
+        result = select_linearj(
+            allocation, visits, windows, matrices, 3.0, 0.0, 1.0, "P"
         )
-        action = select_linearj(self, 0.0, frozenset(), self.config)
-        self.assertEqual(action[0], 0)
-        np.testing.assert_array_equal(self.config["covered"], np.zeros(4, dtype=bool))
-
-    def test_invalid_depth(self):
-        for depth in (0, -1, 1.5, True):
-            with self.subTest(depth=depth):
-                self.config["linearj_depth"] = depth
-                with self.assertRaises(ValueError):
-                    select_linearj(self, 0.0, frozenset(), self.config)
-
-    def test_invalid_objective(self):
-        self.config["objective"] = "invalid"
-        with self.assertRaises(ValueError):
-            select_linearj(self, 0.0, frozenset(), self.config)
+        self.assertEqual([v.star for v in result], [0, 2, 1])
 
 
 class TestLIFEScheduling(unittest.TestCase):

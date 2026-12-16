@@ -415,6 +415,7 @@ def windows_from_keepout(grid, visible, margin=2e-9):
 
 
 WINDOWED_POLICIES = (
+    "linearj",
     "lifesimft_greedy_window",
     "ayo_window",
     "slsqp_window",
@@ -441,10 +442,9 @@ def window_caps(windows, budget, overhead, multiplier, cutoff):
     )
 
 
-def pack_window_order(t, order, windows, budget, overhead, multiplier):
+def pack_window_order(t, order, windows, budget, overhead, multiplier, *, now=0.0):
     """Earliest feasible witness for a fixed order; None if infeasible."""
     visits = []
-    now = 0.0
     for i in order:
         if t[i] <= 0:
             continue
@@ -2357,82 +2357,102 @@ def select_random_reference(actions, config):
 # ============================================================
 
 
-def select_linearj(self, now, visited, config, *, expected_yield=False):
-    """Select an exposure-aware LIFE LinearJ traversal.
+def select_linearj(
+    allocation,
+    visits,
+    windows,
+    matrices,
+    budget,
+    overhead,
+    multiplier,
+    objective="E",
+    depth=2,
+    beam_width=8,
+):
+    """Resequence fixed exposures without sacrificing their feasible witness.
 
-    Args:
-        self: LIFE survey simulation providing feasible future actions.
-        now (float): Current mission epoch in days.
-        visited (collection): Previously observed target indices.
-        config (dict): Chronological policy configuration.
-        expected_yield (bool): Use E as the secondary objective.
-
-    Returns:
-        tuple or None: First feasible action, or None if unavailable.
-
-    Notes:
-        Minimize negative cumulative marginal reward, rather than the
-        reward per elapsed time used by Lookahead. Use bounded beam
-        search over cached exposure candidates, propagating time and
-        visibility. Only the first action is executed. This is a LIFE
-        adaptation, not an exact upstream LinearJ reproduction.
+    Use bounded cumulative-reward traversal over target permutations, not
+    exposure choices. Each candidate prefix must admit the entire remaining
+    witness order. The original feasible order is always a fallback.
     """
-    objective = "E" if expected_yield else config["objective"]
-    depth = config.get("linearj_depth", 2)
     if objective not in ("E", "P"):
-        raise ValueError("LinearJ objective must be E or P.")
+        raise ValueError("Invalid LinearJ objective.")
     if isinstance(depth, bool) or not isinstance(depth, (int, np.integer)) or depth < 1:
-        raise ValueError("LinearJ traversal depth must be a positive integer.")
+        raise ValueError("Invalid LinearJ depth.")
+    if beam_width < 1:
+        raise ValueError("Invalid LinearJ beam width.")
+    order = tuple(v.star for v in visits)
+    if not order:
+        return ()
+    rewards = {
+        i: float(np.count_nonzero(matrices[i] <= allocation[i]) / matrices[i].shape[0])
+        for i in order
+    }
+    masks = {i: np.any(matrices[i] <= allocation[i], axis=1) for i in order}
+    covered = np.zeros(matrices[order[0]].shape[0], dtype=bool)
+    result = []
+    now = 0.0
 
-    width = config["beam_width"]
-    coverage = config["covered"] if objective == "P" else None
-    beam = [(now, frozenset(visited), 0.0, None, coverage)]
-    best = None
+    def pack(remaining, epoch):
+        return pack_window_order(
+            allocation, remaining, windows, budget, overhead, multiplier, now=epoch
+        )
 
-    def rank(state):
-        end, _, reward, first, _ = state
-        return (-reward, end, first[0], first[1])
-
-    for step in range(depth):
-        expanded = []
-        for current, used, reward, first, covered in beam:
-            if step == 0:
-                epoch = current
-                actions = self._life_lookahead_actions(
-                    current, used, covered=covered, expected_yield=objective == "E"
+    while order:
+        # State: prefix, remaining witness, end, cumulative P/E, coverage.
+        beam = [((), order, now, 0.0, 0.0, covered)]
+        for _ in range(min(depth, len(order))):
+            expanded = []
+            for prefix, remaining, epoch, pg, eg, cov in beam:
+                ranked = sorted(
+                    remaining,
+                    key=lambda i: (
+                        -float(np.mean(masks[i] & ~cov)) if objective == "P" else 0.0,
+                        -rewards[i],
+                        i,
+                    ),
                 )
-            else:
-                epoch, actions = self._life_future_actions(
-                    current, used, covered=covered, expected_yield=objective == "E"
+                # Include witness head even if outside the bounded candidate set.
+                candidates = list(dict.fromkeys(ranked[:beam_width] + [remaining[0]]))
+                for i in candidates:
+                    tail = tuple(j for j in remaining if j != i)
+                    witness = pack((i,) + tail, epoch)
+                    if witness is None:
+                        continue
+                    v = witness[0]
+                    expanded.append(
+                        (
+                            prefix + (v,),
+                            tail,
+                            v.end,
+                            pg + float(np.mean(masks[i] & ~cov)),
+                            eg + rewards[i],
+                            cov | masks[i],
+                        )
+                    )
+            if not expanded:
+                raise RuntimeError("LinearJ lost its feasible witness.")
+            expanded.sort(
+                key=lambda x: (
+                    -x[3] if objective == "P" else 0.0,
+                    -x[4],
+                    (
+                        -float(np.mean(masks[x[0][0].star] & ~covered))
+                        if objective == "P"
+                        else 0.0
+                    ),
+                    -rewards[x[0][0].star],
+                    x[2],
+                    tuple(v.star for v in x[0]),
                 )
-
-            # LinearJ prioritizes absolute gain, not gain per unit time.
-            actions = sorted(actions, key=lambda a: (-a[3], a[2], a[0], a[1]))
-            for action in actions[:width]:
-                sInd, exposure, cost, gain = action
-                next_covered = covered
-                if covered is not None:
-                    detected = config["coverage_thresholds"][sInd] <= exposure
-                    gain = mission_reward(detected, "P", covered)
-                    next_covered = covered | detected
-                if gain <= 0:
-                    continue
-                state = (
-                    epoch + cost,
-                    used | {sInd},
-                    reward + gain,
-                    action if first is None else first,
-                    next_covered,
-                )
-                expanded.append(state)
-                if best is None or rank(state) < rank(best):
-                    best = state
-
-        if not expanded:
-            break
-        beam = sorted(expanded, key=rank)[:width]
-
-    return None if best is None else best[3]
+            )
+            beam = expanded[:beam_width]
+        v = beam[0][0][0]
+        result.append(v)
+        order = tuple(i for i in order if i != v.star)
+        now = v.end
+        covered |= masks[v.star]
+    return tuple(result)
 
 
 # ============================================================
@@ -2535,10 +2555,9 @@ def configure_life_chronological_policy(
     """Configure a chronological LIFE scheduling policy.
 
     Greedy and randomized scheduling use fixed reference integration times.
-    LinearJ selects cached exposure candidates with a bounded traversal.
+    LinearJ uses windowed aHGS allocation followed by bounded resequencing.
 
-    LinearJ minimizes cumulative transition cost using the currently
-    feasible target candidates. Its traversal depth is controlled by
+    LinearJ maximizes cumulative reward over feasible fixed-exposure prefixes. Its traversal depth is controlled by
     linearj_depth, which defaults to two as in upstream EXOSIMS.
     Allocation-based policies use common visibility and resource
     filtering.
@@ -2642,7 +2661,7 @@ def configure_life_chronological_policy(
     comp = self.Completeness
     mode = config["mode"]
 
-    if policy in ("lookahead", "linearj"):
+    if policy == "lookahead":
         return
 
     if policy in ("greedy", "random"):
@@ -2699,7 +2718,7 @@ def configure_life_chronological_policy(
     overhead = config["overhead"]
     multiplier = config["multiplier"]
 
-    if policy == "lifesimft_greedy_window":
+    if policy in ("lifesimft_greedy_window", "linearj"):
         windows = windows_from_keepout(
             config["grid"],
             self.koMaps[mode["syst"]["name"]],
@@ -2718,6 +2737,19 @@ def configure_life_chronological_policy(
             star_ids=[comp.PlanetPopulation.get_ppop_star_id(name) for name in TL.Name],
         )
 
+        if policy == "linearj":
+            visits = select_linearj(
+                allocation,
+                visits,
+                windows,
+                matrices,
+                budget,
+                overhead,
+                multiplier,
+                objective,
+                depth=config["linearj_depth"],
+                beam_width=beam_width,
+            )
         config["windowed_visits"] = visits
 
     elif policy in ("ayo_window", "slsqp_window"):
@@ -3533,20 +3565,6 @@ def _life_lookahead_search(self, now, visited):
     )
 
     if not actions:
-        if policy == "linearj" and config["objective"] == "P":
-            # Preserve probability optimization if a future
-            # observation can still cover additional universes.
-            _, future_actions = self._life_future_actions(
-                now,
-                visited,
-            )
-
-            if not future_actions:
-                # No remaining feasible observation can increase
-                # joint detection probability. Use expected yield
-                # as the secondary objective.
-                return select_linearj(self, now, visited, config, expected_yield=True)
-
         if policy == "lookahead" and config.get("objective") == "P":
             _, future_actions = self._life_future_actions(
                 now,
@@ -3587,9 +3605,6 @@ def _life_lookahead_search(self, now, visited):
 
     if policy == "random":
         return select_random_reference(actions, config)
-
-    if policy == "linearj":
-        return select_linearj(self, now, visited, config)
 
     if policy == "slsqp":
         return select_slsqp_target(actions, config, visited)

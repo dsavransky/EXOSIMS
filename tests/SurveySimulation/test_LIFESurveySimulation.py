@@ -1495,7 +1495,12 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 survey.run_sim()
 
-                if policy in ("lifesimft_greedy_window", "ayo_window", "slsqp_window"):
+                if policy in (
+                    "lifesimft_greedy_window",
+                    "ayo_window",
+                    "slsqp_window",
+                    "linearj",
+                ):
                     visits = survey._life_lookahead_config["windowed_visits"]
 
                     self.assertEqual(len(survey.DRM), len(visits))

@@ -844,8 +844,8 @@ class LIFESurveySimulation(SurveySimulation):
     ):
         """Configure a chronological LIFE scheduling policy.
 
-        Greedy, randomized and LinearJ scheduling use fixed
-        reference integration times. Allocation-based policies
+        Greedy and randomized scheduling use fixed reference integration
+        times. LinearJ selects cached, window-constrained exposures. Allocation-based policies
         initialize exposure allocations and apply visibility
         filtering.
 
@@ -858,12 +858,11 @@ class LIFESurveySimulation(SurveySimulation):
         search of upstream EXOSIMS linearJScheduler_det_only.
 
         LinearJ supports expected yield (E) and joint detection
-        probability (P). Future visibility is not propagated
-        through hypothetical transitions, but every executed
-        observation must satisfy the native keepout constraints.
+        probability (P). Future visibility is propagated through hypothetical transitions,
+        and every executed observation must satisfy native keepout constraints.
 
-        The depth and beam_width parameters control the separate
-        Lookahead policy and do not affect LinearJ.
+        The depth parameter controls Lookahead only. The beam_width
+        parameter bounds both traversal searches.
         """
         return scheduling.configure_life_chronological_policy(
             self,

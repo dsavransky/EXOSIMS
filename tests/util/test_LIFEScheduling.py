@@ -17,151 +17,64 @@ from EXOSIMS.util.LIFEScheduling import (
 
 
 class TestLIFELinearJ(unittest.TestCase):
-    """Verify detection-only LIFE LinearJ target selection."""
+    """Verify exposure-aware LinearJ traversal and coverage accounting."""
 
     def setUp(self):
-        # Target 0 covers universes 0, 1, 2, 3.
-        # Target 1 covers universes 0, 1, 4.
-        # Target 2 covers universes 2, 3, 5.
-        self.thresholds = np.array(
-            [
-                [1.0, 1.0, 1.0, 1.0, np.inf, np.inf],
-                [1.0, 1.0, np.inf, np.inf, 1.0, np.inf],
-                [np.inf, np.inf, 1.0, 1.0, np.inf, 1.0],
-            ]
-        )
-
-        self.actions = [
-            (0, 1.0, 1.3, 4 / 6),
-            (1, 1.0, 1.3, 3 / 6),
-            (2, 1.0, 1.3, 3 / 6),
-        ]
-
         self.config = {
-            "objective": "P",
+            "objective": "E",
             "linearj_depth": 2,
-            "coverage_thresholds": self.thresholds,
-            "covered": np.zeros(6, dtype=bool),
+            "beam_width": 8,
         }
+        self.actions = [(0, 1.0, 1.0, 0.6), (0, 3.0, 3.0, 1.0), (1, 1.0, 1.0, 0.5)]
+        self.calls = []
 
-        self.visited = frozenset({99})
+    def _life_lookahead_actions(self, now, visited, **kwargs):
+        self.calls.append((now, visited))
+        return [a for a in self.actions if a[0] not in visited and now + a[2] <= 4]
 
-    def test_expected_yield_selection(self):
-        """Additive E rewards favor the highest-reward target."""
-        self.config["objective"] = "E"
+    def _life_future_actions(self, now, visited, **kwargs):
+        return now, self._life_lookahead_actions(now, visited, **kwargs)
 
-        selected = select_linearj(self.actions, self.config, self.visited)
+    def test_longer_exposure(self):
+        action = select_linearj(self, 0.0, frozenset(), self.config)
+        self.assertEqual(action, self.actions[1])
+        self.assertIn((3.0, frozenset({0})), self.calls)
 
-        self.assertEqual(selected[0], 0)
+    def test_remaining_time(self):
+        action = select_linearj(self, 2.0, frozenset(), self.config)
+        self.assertEqual(action, self.actions[0])
 
-    def test_probability_two_transition_selection(self):
-        """Two-transition P optimization accounts for overlap."""
-        selected = select_linearj(self.actions, self.config, self.visited)
+    def test_no_revisit(self):
+        action = select_linearj(self, 0.0, frozenset({0}), self.config)
+        self.assertEqual(action, self.actions[2])
 
-        # Targets 1 and 2 jointly cover all six universes.
-        # Target 0 paired with either covers only five.
-        self.assertEqual(selected[0], 1)
+    def test_no_action(self):
+        self.assertIsNone(select_linearj(self, 4.0, frozenset(), self.config))
 
-    def test_probability_depth_one(self):
-        """Depth one selects the highest immediate reward."""
-        self.config["linearj_depth"] = 1
-
-        selected = select_linearj(self.actions, self.config, self.visited)
-
-        self.assertEqual(selected[0], 0)
-
-    def test_probability_depth_three(self):
-        """Depth three evaluates all three distinct targets."""
-        self.config["linearj_depth"] = 3
-
-        selected = select_linearj(self.actions, self.config, self.visited)
-
-        self.assertEqual(selected[0], 0)
-
-    def test_default_depth(self):
-        """Omitting the depth retains two-transition behavior."""
-        del self.config["linearj_depth"]
-
-        selected = select_linearj(self.actions, self.config, self.visited)
-
-        self.assertEqual(selected[0], 1)
-
-    def test_first_observation(self):
-        """The first observation uses immediate objective reward."""
-        selected = select_linearj(self.actions, self.config, frozenset())
-
-        self.assertEqual(selected[0], 0)
-
-    def test_existing_coverage(self):
-        """Previously covered universes cannot contribute again."""
-        self.config["covered"] = np.array([True, True, True, True, False, False])
-
-        actions = [
-            (1, 1.0, 1.3, 1 / 6),
-            (2, 1.0, 1.3, 1 / 6),
-        ]
-
-        selected = select_linearj(actions, self.config, frozenset({0}))
-
-        self.assertEqual(selected[0], 1)
-
-    def test_hypothetical_coverage_is_not_committed(self):
-        """Planning must not modify actual mission coverage."""
-        before = self.config["covered"].copy()
-
-        select_linearj(self.actions, self.config, self.visited)
-
-        np.testing.assert_array_equal(self.config["covered"], before)
-
-    def test_empty_candidates(self):
-        """No feasible candidates produces no observation."""
-        self.assertIsNone(select_linearj([], self.config, self.visited))
-
-    def test_single_candidate(self):
-        """A single feasible candidate requires no traversal."""
-        selected = select_linearj([self.actions[2]], self.config, self.visited)
-
-        self.assertEqual(selected[0], 2)
-
-    def test_depth_exceeds_candidate_count(self):
-        """Traversal depth is capped by available targets."""
-        self.config["linearj_depth"] = 5
-
-        selected = select_linearj(self.actions, self.config, self.visited)
-
-        self.assertEqual(selected[0], 0)
-
-    def test_deterministic_tie_breaking(self):
-        """Candidate input order must not change the result."""
-        forward = select_linearj(self.actions, self.config, self.visited)
-
-        reverse = select_linearj(
-            list(reversed(self.actions)),
-            self.config,
-            self.visited,
+    def test_probability_union(self):
+        self.actions = [(0, 1.0, 1.0, 0.5), (1, 1.0, 1.0, 0.5), (2, 1.0, 1.0, 0.5)]
+        self.config.update(
+            objective="P",
+            covered=np.zeros(4, dtype=bool),
+            coverage_thresholds=np.array(
+                [[1, 1, np.inf, np.inf], [1, 1, np.inf, np.inf], [np.inf, np.inf, 1, 1]]
+            ),
         )
-
-        self.assertEqual(forward, reverse)
+        action = select_linearj(self, 0.0, frozenset(), self.config)
+        self.assertEqual(action[0], 0)
+        np.testing.assert_array_equal(self.config["covered"], np.zeros(4, dtype=bool))
 
     def test_invalid_depth(self):
-        """Reject invalid traversal depths."""
         for depth in (0, -1, 1.5, True):
             with self.subTest(depth=depth):
                 self.config["linearj_depth"] = depth
-
                 with self.assertRaises(ValueError):
-                    select_linearj(
-                        self.actions,
-                        self.config,
-                        self.visited,
-                    )
+                    select_linearj(self, 0.0, frozenset(), self.config)
 
     def test_invalid_objective(self):
-        """Reject unsupported mission objectives."""
         self.config["objective"] = "invalid"
-
         with self.assertRaises(ValueError):
-            select_linearj(self.actions, self.config, self.visited)
+            select_linearj(self, 0.0, frozenset(), self.config)
 
 
 class TestLIFEScheduling(unittest.TestCase):

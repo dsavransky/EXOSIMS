@@ -2357,140 +2357,82 @@ def select_random_reference(actions, config):
 # ============================================================
 
 
-def select_linearj(actions, config, visited):
-    """Select the first target of a minimum-cost LinearJ traversal.
+def select_linearj(self, now, visited, config, *, expected_yield=False):
+    """Select an exposure-aware LIFE LinearJ traversal.
 
-    This is a LIFE-specific adaptation of the upstream EXOSIMS
-    linearJScheduler_det_only target-selection algorithm.
+    Args:
+        self: LIFE survey simulation providing feasible future actions.
+        now (float): Current mission epoch in days.
+        visited (collection): Previously observed target indices.
+        config (dict): Chronological policy configuration.
+        expected_yield (bool): Use E as the secondary objective.
 
-    Parameters
-    ----------
-    actions : sequence of tuple
-        Currently feasible observations. Each action contains
-        (star_index, exposure, cost, reward), where exposure and
-        cost are expressed in days.
-    config : dict
-        LIFE chronological scheduling configuration containing
-        the objective, traversal depth and planning information.
-    visited : collection of int
-        Indices of targets already observed during the mission.
+    Returns:
+        tuple or None: First feasible action, or None if unavailable.
 
-    Returns
-    -------
-    tuple or None
-        First observation of the selected hypothetical traversal,
-        or None if no feasible observation exists.
-
-    Notes
-    -----
-    The default traversal depth is two, corresponding to the
-    two-transition search in upstream EXOSIMS LinearJ.
-
-    Unlike the upstream implementation, transition rewards are
-    defined using expected planet yield (E) or marginal joint
-    detection probability (P).
-
-    Integration times are fixed before target selection.
-    Slew costs, revisits and characterization are excluded.
-
-    All candidates satisfy the current visibility constraints.
-    Future observation epochs and visibility windows are not
-    propagated during hypothetical traversal.
-
-    The search maximizes cumulative reward, not reward per unit
-    time. Only the first observation is executed.
-
-    Probability coverage is updated hypothetically along each
-    traversal without modifying the actual mission coverage.
-
-    Traversals are evaluated exactly. Computational cost can
-    increase rapidly with depth for the probability objective.
+    Notes:
+        Minimize negative cumulative marginal reward, rather than the
+        reward per elapsed time used by Lookahead. Use bounded beam
+        search over cached exposure candidates, propagating time and
+        visibility. Only the first action is executed. This is a LIFE
+        adaptation, not an exact upstream LinearJ reproduction.
     """
-    if not actions:
-        return None
-
-    objective = config["objective"]
+    objective = "E" if expected_yield else config["objective"]
     depth = config.get("linearj_depth", 2)
-
     if objective not in ("E", "P"):
         raise ValueError("LinearJ objective must be E or P.")
-
     if isinstance(depth, bool) or not isinstance(depth, (int, np.integer)) or depth < 1:
         raise ValueError("LinearJ traversal depth must be a positive integer.")
 
-    candidates = sorted(
-        actions,
-        key=lambda action: (
-            -action[3],
-            action[2],
-            action[0],
-            action[1],
-        ),
-    )
+    width = config["beam_width"]
+    coverage = config["covered"] if objective == "P" else None
+    beam = [(now, frozenset(visited), 0.0, None, coverage)]
+    best = None
 
-    # Match upstream LinearJ's initial-observation special case.
-    if not visited or len(candidates) == 1:
-        return candidates[0]
+    def rank(state):
+        end, _, reward, first, _ = state
+        return (-reward, end, first[0], first[1])
 
-    depth = min(depth, len(candidates))
+    for step in range(depth):
+        expanded = []
+        for current, used, reward, first, covered in beam:
+            if step == 0:
+                epoch = current
+                actions = self._life_lookahead_actions(
+                    current, used, covered=covered, expected_yield=objective == "E"
+                )
+            else:
+                epoch, actions = self._life_future_actions(
+                    current, used, covered=covered, expected_yield=objective == "E"
+                )
 
-    # With destination-only additive rewards and no slew costs,
-    # the E-optimal traversal contains the highest-reward targets.
-    # Its first target is selected by immediate reward, followed
-    # by deterministic cost and target-index tie-breaking.
-    if objective == "E" or depth == 1:
-        return candidates[0]
+            # LinearJ prioritizes absolute gain, not gain per unit time.
+            actions = sorted(actions, key=lambda a: (-a[3], a[2], a[0], a[1]))
+            for action in actions[:width]:
+                sInd, exposure, cost, gain = action
+                next_covered = covered
+                if covered is not None:
+                    detected = config["coverage_thresholds"][sInd] <= exposure
+                    gain = mission_reward(detected, "P", covered)
+                    next_covered = covered | detected
+                if gain <= 0:
+                    continue
+                state = (
+                    epoch + cost,
+                    used | {sInd},
+                    reward + gain,
+                    action if first is None else first,
+                    next_covered,
+                )
+                expanded.append(state)
+                if best is None or rank(state) < rank(best):
+                    best = state
 
-    covered = np.asarray(config["covered"], dtype=bool)
+        if not expanded:
+            break
+        beam = sorted(expanded, key=rank)[:width]
 
-    # Restrict hypothetical coverage to universes not already
-    # covered by previous actual observations.
-    uncovered = ~covered
-
-    masks = [
-        (config["coverage_thresholds"][action[0]] <= action[1])[uncovered]
-        for action in candidates
-    ]
-
-    best_score = -1
-    best_first = None
-
-    def search(start, remaining, coverage, first):
-        """Evaluate distinct target combinations recursively."""
-        nonlocal best_score, best_first
-
-        if remaining == 0:
-            score = int(np.count_nonzero(coverage))
-
-            if score > best_score:
-                best_score = score
-                best_first = first
-
-            return
-
-        # The joint coverage objective is independent of the
-        # hypothetical observation order. Enumerating combinations
-        # avoids evaluating equivalent target permutations.
-        stop = len(candidates) - remaining + 1
-
-        for index in range(start, stop):
-            next_coverage = coverage | masks[index]
-
-            search(
-                index + 1,
-                remaining - 1,
-                next_coverage,
-                index if first is None else first,
-            )
-
-    search(
-        0,
-        depth,
-        np.zeros(np.count_nonzero(uncovered), dtype=bool),
-        None,
-    )
-
-    return candidates[best_first]
+    return None if best is None else best[3]
 
 
 # ============================================================
@@ -2592,8 +2534,8 @@ def configure_life_chronological_policy(
 ):
     """Configure a chronological LIFE scheduling policy.
 
-    Greedy, randomized and LinearJ scheduling use fixed reference
-    integration times and differ in their target selection criteria.
+    Greedy and randomized scheduling use fixed reference integration times.
+    LinearJ selects cached exposure candidates with a bounded traversal.
 
     LinearJ minimizes cumulative transition cost using the currently
     feasible target candidates. Its traversal depth is controlled by
@@ -2700,10 +2642,10 @@ def configure_life_chronological_policy(
     comp = self.Completeness
     mode = config["mode"]
 
-    if policy == "lookahead":
+    if policy in ("lookahead", "linearj"):
         return
 
-    if policy in ("greedy", "random", "linearj"):
+    if policy in ("greedy", "random"):
         if policy == "random":
             rng = np.random.default_rng(random_seed)
             config["random_priority"] = rng.permutation(TL.nStars)
@@ -3603,20 +3545,7 @@ def _life_lookahead_search(self, now, visited):
                 # No remaining feasible observation can increase
                 # joint detection probability. Use expected yield
                 # as the secondary objective.
-                fallback_actions = self._life_lookahead_actions(
-                    now,
-                    visited,
-                    expected_yield=True,
-                )
-
-                fallback_config = dict(config)
-                fallback_config["objective"] = "E"
-
-                return select_linearj(
-                    fallback_actions,
-                    fallback_config,
-                    visited,
-                )
+                return select_linearj(self, now, visited, config, expected_yield=True)
 
         if policy == "lookahead" and config.get("objective") == "P":
             _, future_actions = self._life_future_actions(
@@ -3660,7 +3589,7 @@ def _life_lookahead_search(self, now, visited):
         return select_random_reference(actions, config)
 
     if policy == "linearj":
-        return select_linearj(actions, config, visited)
+        return select_linearj(self, now, visited, config)
 
     if policy == "slsqp":
         return select_slsqp_target(actions, config, visited)

@@ -1444,6 +1444,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
             ("random", 1, "E"),
             ("linearj", 2, "E"),
             ("linearj", 2, "P"),
+            ("linearj_native", 2, "E"),
+            ("linearj_native", 2, "P"),
             ("lifesimft_greedy", 1, "E"),
             ("lifesimft_greedy", 1, "P"),
             ("lifesimft_greedy_window", 1, "E"),
@@ -1460,7 +1462,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 tl = survey.TargetList
 
-                if policy in ("greedy", "random", "slsqp", "slsqp_window"):
+                if policy in ("greedy", "random", "slsqp", "slsqp_window", "linearj_native"):
                     for sInd in range(tl.nStars):
                         matrix = survey.Completeness.get_ppop_detection_times(
                             tl,
@@ -1473,6 +1475,14 @@ class TestLIFESurveySimulation(unittest.TestCase):
                         if finite.size:
                             tl.int_tmin[sInd] = 1.01 * np.min(finite)
 
+                if policy == "linearj_native":
+                    # Test reference times were deliberately set above, so
+                    # update the synthetic eligibility filter consistently.
+                    survey.intTimeFilterInds = np.flatnonzero(
+                        np.isfinite(tl.int_tmin.to_value(u.day))
+                        & (tl.int_tmin.to_value(u.day) > 0)
+                    )
+
                 survey.configure_life_chronological_policy(
                     policy=policy,
                     depth=depth,
@@ -1480,7 +1490,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
                     random_seed=42,
                     n_bins=400,
                     objective=objective,
-                    linearj_depth=depth if policy == "linearj" else 2,
+                    linearj_depth=depth if policy in ("linearj", "linearj_native") else 2,
                 )
 
                 self.assertEqual(
@@ -1500,10 +1510,16 @@ class TestLIFESurveySimulation(unittest.TestCase):
                     "ayo_window",
                     "slsqp_window",
                     "linearj",
+                    "linearj_native",
                 ):
                     visits = survey._life_lookahead_config["windowed_visits"]
 
                     self.assertEqual(len(survey.DRM), len(visits))
+
+                    if policy == "linearj_native":
+                        reference = survey._life_lookahead_config["linearj_reference_times"]
+                        for visit in visits:
+                            self.assertEqual(visit.exposure, reference[visit.star])
 
                     for drm, visit in zip(survey.DRM, visits):
                         self.assertEqual(drm["star_ind"], visit.star)

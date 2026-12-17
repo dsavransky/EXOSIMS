@@ -845,7 +845,9 @@ class LIFESurveySimulation(SurveySimulation):
         """Configure a chronological LIFE scheduling policy.
 
         Greedy and randomized scheduling use fixed reference integration
-        times. LinearJ uses windowed aHGS allocation and fixed-exposure resequencing. Allocation-based policies
+        times. LinearJ uses windowed aHGS allocation and fixed-exposure resequencing.
+        LinearJ-native uses independent physical reference integration times.
+        Allocation-based policies
         initialize exposure allocations and apply visibility
         filtering.
 

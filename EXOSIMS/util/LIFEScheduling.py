@@ -416,6 +416,7 @@ def windows_from_keepout(grid, visible, margin=2e-9):
 
 WINDOWED_POLICIES = (
     "linearj",
+    "linearj_native",
     "lifesimft_greedy_window",
     "ayo_window",
     "slsqp_window",
@@ -2455,6 +2456,137 @@ def select_linearj(
     return tuple(result)
 
 
+def select_linearj_native(
+    reference_times, windows, matrices, budget, overhead, multiplier,
+    cutoff, objective="E", depth=2, beam_width=8,
+):
+    """Select single visits with independent, fixed physical reference times.
+
+    Unlike select_linearj, no aHGS allocation or complete feasible witness is
+    passed in. Candidate reference exposures need not fit the budget together.
+    The first target maximizes the objective. Later choices use bounded
+    cumulative-reward traversal and commit only the first visit. When there
+    is no feasible immediate candidate, wait for the earliest feasible window.
+    P scores exact newly covered planning universes, with E as a tie-breaker.
+    All inputs are fixed-reference planning data, never held-out detections.
+    """
+    t = np.asarray(reference_times, dtype=float)
+    if objective not in ("E", "P"):
+        raise ValueError("Invalid LinearJ-native objective.")
+    if (isinstance(depth, bool) or not isinstance(depth, (int, np.integer))
+            or depth < 1 or beam_width < 1):
+        raise ValueError("Invalid LinearJ-native traversal.")
+    if t.ndim != 1 or len(t) != len(windows) or len(t) != len(matrices):
+        raise ValueError("Inconsistent LinearJ-native candidate arrays.")
+    if not len(t):
+        return ()
+    n = matrices[0].shape[0]
+    if n <= 0 or any(m.ndim != 2 or m.shape[0] != n for m in matrices):
+        raise ValueError("Unaligned planning populations.")
+    if (not all(np.isfinite(x) for x in (budget, overhead, multiplier, cutoff))
+            or budget < 0 or overhead < 0 or multiplier < 1 or cutoff < 0):
+        raise ValueError("Invalid LinearJ-native mission resources.")
+
+    eligible = np.flatnonzero(
+        np.isfinite(t) & (t > 0) & (t <= cutoff)
+        & (overhead + multiplier * t <= budget)
+    )
+    masks = {}
+    rewards = {}
+    feasible_windows = {}
+    for i in eligible:
+        i = int(i)
+        # Only finite positive physical detection thresholds count.
+        m = np.asarray(matrices[i])
+        detected = np.isfinite(m) & (m > 0) & (m <= t[i])
+        reward = float(np.count_nonzero(detected) / n)
+        if reward <= 0:
+            continue
+        w = np.asarray(windows[i], dtype=float).reshape(-1, 2)
+        valid = (np.maximum(w[:, 0], overhead) + multiplier * t[i]
+                 <= np.minimum(w[:, 1], budget))
+        if not np.any(valid):
+            continue
+        feasible_windows[i] = w[valid]
+        rewards[i] = reward
+        masks[i] = np.any(detected, axis=1)
+
+    def candidates(epoch, remaining, covered):
+        # Rank currently feasible actions (or earliest feasible delayed actions)
+        # by marginal P, E and deterministic tie-breaks, not by gain/time.
+        ready = []
+        future = []
+        for i in remaining:
+            w = feasible_windows[i]
+            starts = np.maximum(epoch + overhead, w[:, 0])
+            ends = starts + multiplier * t[i]
+            good = np.flatnonzero(ends <= np.minimum(w[:, 1], budget))
+            if not good.size:
+                continue
+            j = good[0]
+            v = Visit(i, float(starts[j] - overhead), float(starts[j]),
+                      float(ends[j]), float(t[i]))
+            if v.departure <= epoch + 1e-10:
+                ready.append(v)
+            else:
+                future.append(v)
+        if not ready and future:
+            earliest = min(v.departure for v in future)
+            ready = [v for v in future if v.departure <= earliest + 1e-10]
+        ranked = []
+        for v in ready:
+            pg = (float(np.count_nonzero(masks[v.star] & ~covered) / n)
+                  if objective == "P" else 0.0)
+            ranked.append((v, pg, rewards[v.star]))
+        ranked.sort(key=lambda a: (-a[1], -a[2], a[0].end, a[0].star))
+        return ranked[:beam_width]
+
+    remaining = frozenset(rewards)
+    now = 0.0
+    covered = np.zeros(n, dtype=bool)
+    result = []
+    while remaining:
+        actions = candidates(now, remaining, covered)
+        if not actions:
+            break
+        if not result or depth == 1:
+            # Original LinearJ chooses maximum completeness on the first visit.
+            choice = actions[0][0]
+        else:
+            # prefix, remaining, end, cumulative P, cumulative E, coverage
+            beam = [((), remaining, now, 0.0, 0.0, covered)]
+            terminal = []
+
+            def rank(state):
+                prefix, _, end, pg, eg, _ = state
+                first = prefix[0]
+                first_p = (float(np.count_nonzero(masks[first.star] & ~covered) / n)
+                           if objective == "P" else 0.0)
+                return (-pg, -eg, -first_p, -rewards[first.star], end,
+                        tuple(v.star for v in prefix))
+
+            for _ in range(depth):
+                expanded = []
+                for prefix, left, epoch, pg, eg, cov in beam:
+                    next_actions = (actions if not prefix
+                                    else candidates(epoch, left, cov))
+                    if not next_actions and prefix:
+                        terminal.append((prefix, left, epoch, pg, eg, cov))
+                    for v, dp, de in next_actions:
+                        expanded.append((prefix + (v,), left - {v.star}, v.end,
+                                         pg + dp, eg + de, cov | masks[v.star]))
+                if not expanded:
+                    beam = []
+                    break
+                beam = sorted(expanded, key=rank)[:beam_width]
+            choice = min(beam + terminal, key=rank)[0][0]
+        result.append(choice)
+        remaining = remaining - {choice.star}
+        now = choice.end
+        covered |= masks[choice.star]
+    return tuple(result)
+
+
 # ============================================================
 # Lookahead - Bounded beam search
 # ============================================================
@@ -2556,6 +2688,7 @@ def configure_life_chronological_policy(
 
     Greedy and randomized scheduling use fixed reference integration times.
     LinearJ uses windowed aHGS allocation followed by bounded resequencing.
+    LinearJ-native uses independent physical reference integration times.
 
     LinearJ maximizes cumulative reward over feasible fixed-exposure prefixes. Its traversal depth is controlled by
     linearj_depth, which defaults to two as in upstream EXOSIMS.
@@ -2571,6 +2704,7 @@ def configure_life_chronological_policy(
         "lookahead",
         "random",
         "linearj",
+        "linearj_native",
         "slsqp",
         "ayo",
         "lifesimft_greedy",
@@ -2592,6 +2726,7 @@ def configure_life_chronological_policy(
         "ayo_window",
         "slsqp_window",
         "linearj",
+        "linearj_native",
     ):
         raise NotImplementedError(
             "P optimization is not yet implemented for this policy."
@@ -2612,7 +2747,7 @@ def configure_life_chronological_policy(
     config["policy"] = policy
     config["objective"] = objective
 
-    if policy == "linearj":
+    if policy in ("linearj", "linearj_native"):
         if (
             isinstance(linearj_depth, bool)
             or not isinstance(linearj_depth, (int, np.integer))
@@ -2718,7 +2853,36 @@ def configure_life_chronological_policy(
     overhead = config["overhead"]
     multiplier = config["multiplier"]
 
-    if policy in ("lifesimft_greedy_window", "linearj"):
+    if policy == "linearj_native":
+        # Same physical reference-planet time API as the unconfigured
+        # LIFE native survey. Candidate times are not a global allocation.
+        sInds = np.arange(TL.nStars)
+        reference_times = self.calc_targ_intTime(
+            sInds,
+            self.TimeKeeping.currentTimeAbs + np.full(TL.nStars, overhead) * u.day,
+            mode,
+        ).to_value(u.day)
+        # Preserve the existing reference-time eligibility filter.
+        reference_times = np.asarray(reference_times, dtype=float).copy()
+        require_ref = np.isin(sInds, self.intTimeFilterInds)
+        reference_times[~require_ref] = np.nan
+        windows = windows_from_keepout(
+            config["grid"], self.koMaps[mode["syst"]["name"]]
+        )
+        visits = select_linearj_native(
+            reference_times, windows, config["planning_matrices"], budget,
+            overhead, multiplier, config["cutoff"], objective=objective,
+            depth=config["linearj_depth"], beam_width=beam_width,
+        )
+        # Record executed reservations after independent selection; there
+        # was no budget-wide optimizer before the selection.
+        allocation = np.zeros(TL.nStars)
+        for visit in visits:
+            allocation[visit.star] = visit.exposure
+        config["linearj_reference_times"] = reference_times
+        config["windowed_visits"] = visits
+
+    elif policy in ("lifesimft_greedy_window", "linearj"):
         windows = windows_from_keepout(
             config["grid"],
             self.koMaps[mode["syst"]["name"]],

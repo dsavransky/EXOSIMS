@@ -13,6 +13,7 @@ from EXOSIMS.util.LIFEScheduling import (
     mission_reward,
     smooth_joint_probability,
     select_linearj,
+    select_linearj_native,
     pack_window_order,
 )
 
@@ -51,6 +52,58 @@ class TestLIFELinearJ(unittest.TestCase):
             allocation, visits, windows, matrices, 3.0, 0.0, 1.0, "P"
         )
         self.assertEqual([v.star for v in result], [0, 2, 1])
+
+
+class TestLIFELinearJNative(unittest.TestCase):
+    """Independent reference times need not fit the budget together."""
+
+    def test_candidates_not_global_allocation(self):
+        t = np.array([1.0, 1.0, 1.0])
+        windows = [np.array([[0., 2.]])] * 3
+        matrices = [np.array([[1.], [np.inf]]), np.ones((2, 1)), np.ones((2, 1))]
+        visits = select_linearj_native(t, windows, matrices, 2., 0., 1., 2.)
+        self.assertEqual([v.star for v in visits], [1, 2])
+        self.assertEqual([v.exposure for v in visits], [1., 1.])
+        self.assertEqual(visits[-1].end, 2.)
+
+    def test_probability_union_and_saturation(self):
+        t = np.ones(3)
+        windows = [np.array([[0., 3.]])] * 3
+        matrices = [
+            np.array([[1.], [1.], [np.inf], [np.inf]]),
+            np.array([[1.], [1.], [np.inf], [np.inf]]),
+            np.array([[np.inf], [np.inf], [1.], [1.]]),
+        ]
+        visits = select_linearj_native(t, windows, matrices, 3., 0., 1., 3., "P")
+        self.assertEqual([v.star for v in visits], [0, 2, 1])
+
+    def test_wait_and_cutoff(self):
+        t = np.array([1., 4., np.nan, .5])
+        windows = [np.array([[2., 5.]])] * 4
+        matrices = [np.ones((2, 1)), np.ones((2, 1)),
+                    np.ones((2, 1)), np.full((2, 1), np.inf)]
+        visits = select_linearj_native(t, windows, matrices, 5., .25, 1.5, 2.)
+        self.assertEqual(len(visits), 1)
+        self.assertEqual(visits[0].star, 0)
+        self.assertEqual(visits[0].departure, 1.75)
+        self.assertEqual(visits[0].end, 3.5)
+
+    def test_two_step_changes_second_choice(self):
+        t = np.ones(4)
+        windows = [np.array([[0., 3.]]), np.array([[0., 3.]]),
+                   np.array([[0., 2.]]), np.array([[0., 3.]])]
+        matrices = [np.ones((4, 2)), np.ones((4, 1)),
+                    np.array([[1.], [1.], [1.], [np.inf]]),
+                    np.full((4, 1), np.inf)]
+        one = select_linearj_native(t, windows, matrices, 3., 0., 1., 1., depth=1)
+        two = select_linearj_native(t, windows, matrices, 3., 0., 1., 1., depth=2)
+        self.assertEqual([v.star for v in one], [0, 1])
+        self.assertEqual([v.star for v in two], [0, 2, 1])
+
+    def test_no_reference_times_fit(self):
+        visits = select_linearj_native([np.nan, 10.], [np.array([[0., 2.]])]*2,
+                                        [np.ones((2,1))]*2, 2., 0., 1., 2.)
+        self.assertEqual(visits, ())
 
 
 class TestLIFEScheduling(unittest.TestCase):

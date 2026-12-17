@@ -297,7 +297,7 @@ class LIFESurveySimulation(SurveySimulation):
         )
 
     def run_sim(self):
-        """Execute a single-visit, detection-only LIFE survey.
+        """Execute a detection-only LIFE survey.
 
         Results are stored in the inherited Design Reference Mission
         (DRM) list using the conventional EXOSIMS detection fields.
@@ -307,8 +307,9 @@ class LIFESurveySimulation(SurveySimulation):
             statistics. Realized planetary properties are accessed
             only after a target has been selected.
 
-            Characterization, false alarms, revisits, and formation
-            maneuvers are not modeled. Zero characterization times
+            Characterization, false alarms, and formation maneuvers are not modeled.
+            Experimental reserved revisit policies can repeat physical
+            observations; they do not use dynamic revisit completeness. Zero characterization times
             and statuses denote observations that were not performed.
 
             When no target is immediately eligible, the scheduler advances
@@ -516,7 +517,7 @@ class LIFESurveySimulation(SurveySimulation):
             policy = config.get("policy")
 
             if policy in scheduling.WINDOWED_POLICIES:
-                visit = scheduling.next_windowed_visit(config, visited)
+                visit = scheduling.next_windowed_visit(config, visited, int(np.sum(self.starVisits)))
 
                 if visit is None or visit.departure <= now:
                     return False
@@ -1281,6 +1282,9 @@ class LIFESurveySimulation(SurveySimulation):
             return {}, None, None, None
 
         sInd, exposure, _, _ = action
+        if config.get("policy") in ("linearj_native_revisit", "linearj_scaled_revisit"):
+            if self.starVisits[sInd] >= self.nVisitsMax:
+                raise RuntimeError("Reserved revisit exceeds visit cap.")
 
         intTime = exposure * u.day
 

@@ -15,8 +15,47 @@ from EXOSIMS.util.LIFEScheduling import (
     select_linearj,
     select_linearj_native,
     select_linearj_scaled,
+    select_linearj_revisit,
+    accumulate_revisit_snr,
+    next_windowed_visit,
     pack_window_order,
 )
+
+
+class TestLinearJRevisitPilot(unittest.TestCase):
+    def test_visit_cap_and_delay(self):
+        ref=np.array([1., 1.])
+        windows=[np.array([[0., 10.]])]*2
+        matrices=[np.ones((2, 1))]*2
+        visits=select_linearj_revisit(ref,windows,matrices,10.,0.,1.,2.,
+                                      max_visits=2,revisit_wait=2.)
+        self.assertEqual(len(visits),4)
+        self.assertEqual([v.star for v in visits],[0,1,0,1])
+        for i in (0,1):
+            a,b=[v for v in visits if v.star==i]
+            self.assertGreaterEqual(b.departure,a.end+2.)
+        cfg=dict(policy="linearj_native_revisit",windowed_visits=visits)
+        self.assertEqual(next_windowed_visit(cfg,{0,1},2),visits[2])
+        self.assertIsNone(next_windowed_visit(cfg,{0,1},4))
+
+    def test_long_delay_matches_native(self):
+        ref=np.array([1.,2.,1.])
+        windows=[np.array([[0.,5.]])]*3
+        matrices=[np.ones((2,1))]*3
+        for o in ("E","P"):
+            native=select_linearj_native(ref,windows,matrices,5.,0.,1.,3.,o)
+            revisit=select_linearj_revisit(ref,windows,matrices,5.,0.,1.,3.,o,
+                                            max_visits=5,revisit_wait=91.25)
+            self.assertEqual(native,revisit)
+
+    def test_unique_and_cumulative_accounting(self):
+        i,c,t=set(),set(),{}
+        self.assertEqual(accumulate_revisit_snr([1,2],[4.,6.],5.,i,c,t),(1,1,1))
+        self.assertEqual(accumulate_revisit_snr([1,2],[4.,6.],5.,i,c,t),(0,1,1))
+        self.assertEqual(i,{2})
+        self.assertEqual(c,{1,2})
+        self.assertAlmostEqual(t[1],np.sqrt(32.))
+        self.assertEqual(accumulate_revisit_snr([1],[6.],5.,i,c,t),(1,0,1))
 
 
 class TestLIFELinearJ(unittest.TestCase):

@@ -418,6 +418,8 @@ WINDOWED_POLICIES = (
     "linearj",
     "linearj_native",
     "linearj_scaled",
+    "linearj_native_revisit",
+    "linearj_scaled_revisit",
     "lifesimft_greedy_window",
     "ayo_window",
     "slsqp_window",
@@ -2588,6 +2590,174 @@ def select_linearj_native(
     return tuple(result)
 
 
+def select_linearj_revisit(
+    reference_times, windows, matrices, budget, overhead, multiplier,
+    cutoff, objective="E", depth=2, beam_width=8,
+    max_visits=5, revisit_wait=91.25,
+):
+    """Experimental repeated fixed-exposure traversal.
+
+    First-visit reference rewards are reused as scheduling proxies, not
+    epoch-dependent revisit completeness. P keeps a conservative static
+    coverage union; E ranks visit opportunities, not predicted unique yield.
+    A strict fixed cooldown and visit cap are enforced. This is a
+    LIFE-specific approximation, not a literal upstream revisit policy.
+    """
+    if (isinstance(max_visits, bool) or not isinstance(max_visits, (int, np.integer))
+            or max_visits < 1 or not np.isfinite(revisit_wait) or revisit_wait < 0):
+        raise ValueError("Invalid revisit limit or delay.")
+    t = np.asarray(reference_times, dtype=float)
+    if objective not in ("E", "P"):
+        raise ValueError("Invalid LinearJ-native objective.")
+    if (isinstance(depth, bool) or not isinstance(depth, (int, np.integer))
+            or depth < 1 or beam_width < 1):
+        raise ValueError("Invalid LinearJ-native traversal.")
+    if t.ndim != 1 or len(t) != len(windows) or len(t) != len(matrices):
+        raise ValueError("Inconsistent LinearJ-native candidate arrays.")
+    if not len(t):
+        return ()
+    n = matrices[0].shape[0]
+    if n <= 0 or any(m.ndim != 2 or m.shape[0] != n for m in matrices):
+        raise ValueError("Unaligned planning populations.")
+    if (not all(np.isfinite(x) for x in (budget, overhead, multiplier, cutoff))
+            or budget < 0 or overhead < 0 or multiplier < 1 or cutoff < 0):
+        raise ValueError("Invalid LinearJ-native mission resources.")
+
+    eligible = np.flatnonzero(
+        np.isfinite(t) & (t > 0) & (t <= cutoff)
+        & (overhead + multiplier * t <= budget)
+    )
+    masks = {}
+    rewards = {}
+    feasible_windows = {}
+    for i in eligible:
+        i = int(i)
+        # Only finite positive physical detection thresholds count.
+        m = np.asarray(matrices[i])
+        detected = np.isfinite(m) & (m > 0) & (m <= t[i])
+        reward = float(np.count_nonzero(detected) / n)
+        if reward <= 0:
+            continue
+        w = np.asarray(windows[i], dtype=float).reshape(-1, 2)
+        valid = (np.maximum(w[:, 0], overhead) + multiplier * t[i]
+                 <= np.minimum(w[:, 1], budget))
+        if not np.any(valid):
+            continue
+        feasible_windows[i] = w[valid]
+        rewards[i] = reward
+        masks[i] = np.any(detected, axis=1)
+
+    def candidates(epoch, counts, ready_after, covered):
+        ready, future = [], []
+        for i in rewards:
+            if counts[i] >= max_visits:
+                continue
+            w = feasible_windows[i]
+            depart = max(epoch, ready_after[i])
+            starts = np.maximum(depart + overhead, w[:, 0])
+            ends = starts + multiplier * t[i]
+            good = np.flatnonzero(ends <= np.minimum(w[:, 1], budget))
+            if not good.size:
+                continue
+            j = good[0]
+            v = Visit(i, float(starts[j]-overhead), float(starts[j]),
+                      float(ends[j]), float(t[i]))
+            (ready if v.departure <= epoch + 1e-10 else future).append(v)
+        if not ready and future:
+            earliest = min(v.departure for v in future)
+            ready = [v for v in future if v.departure <= earliest + 1e-10]
+        if not ready:
+            return []
+        # Prefer least-visited targets among feasible actions. Unlike upstream,
+        # the strict cooldown applies also when all targets have been visited.
+        least = min(counts[v.star] for v in ready)
+        ranked = []
+        for v in ready:
+            if counts[v.star] != least:
+                continue
+            pg = (float(np.count_nonzero(masks[v.star] & ~covered) / n)
+                  if objective == "P" else 0.)
+            ranked.append((v, pg, rewards[v.star]))
+        ranked.sort(key=lambda a:(-a[1],-a[2],a[0].end,a[0].star))
+        return ranked[:beam_width]
+
+    counts = np.zeros(len(t), dtype=int)
+    ready_after = np.zeros(len(t))
+    covered = np.zeros(n, dtype=bool)
+    result = []
+    now = 0.
+    while True:
+        actions = candidates(now, counts, ready_after, covered)
+        if not actions:
+            break
+        if not result or depth == 1:
+            choice = actions[0][0]
+        else:
+            # prefix, counts, next-eligible epochs, end, P, E, coverage
+            beam = [((), counts, ready_after, now, 0., 0., covered)]
+            terminal = []
+
+            def rank(state):
+                prefix, _, _, end, pg, eg, _ = state
+                first = prefix[0]
+                first_p = (float(np.count_nonzero(masks[first.star] & ~covered) / n)
+                           if objective == "P" else 0.)
+                return (-pg,-eg,-first_p,-rewards[first.star],end,
+                        tuple(v.star for v in prefix))
+
+            for _ in range(depth):
+                expanded = []
+                for prefix, c, ra, epoch, pg, eg, cov in beam:
+                    next_actions = actions if not prefix else candidates(epoch,c,ra,cov)
+                    if not next_actions and prefix:
+                        terminal.append((prefix,c,ra,epoch,pg,eg,cov))
+                    for v, dp, de in next_actions:
+                        cc=c.copy(); rr=ra.copy()
+                        cc[v.star]+=1; rr[v.star]=v.end+revisit_wait
+                        expanded.append((prefix+(v,),cc,rr,v.end,pg+dp,eg+de,cov|masks[v.star]))
+                if not expanded:
+                    beam=[]
+                    break
+                beam=sorted(expanded,key=rank)[:beam_width]
+            choice=min(beam+terminal,key=rank)[0][0]
+        result.append(choice)
+        counts[choice.star]+=1
+        ready_after[choice.star]=choice.end+revisit_wait
+        now=choice.end
+        covered |= masks[choice.star]
+    return tuple(result)
+
+
+def accumulate_revisit_snr(indices, snr, threshold, independent, combined, total_snr):
+    """Update unique independent and ideal trajectory-aligned SNR detections.
+
+    This is evaluation/postprocessing only: no held-out planet enters planning.
+    total_snr stores per-planet quadrature across independent visits.
+    Returns newly detected independent/combined counts and raw visit count.
+    """
+    ids=np.asarray(indices)
+    values=np.asarray(snr,dtype=float)
+    if (ids.ndim!=1 or values.shape!=ids.shape or len(np.unique(ids))!=len(ids)
+            or not np.issubdtype(ids.dtype,np.integer)
+            or not np.isfinite(values).all() or np.any(values<0)
+            or not np.isfinite(threshold) or threshold<=0):
+        raise ValueError("Invalid per-visit SNR/planet identity.")
+    raw=set(map(int,ids[values>=threshold]))
+    new=raw-independent
+    independent.update(raw)
+    new_combined=set()
+    for i,v in zip(ids,values):
+        i=int(i)
+        total_snr[i]=float(np.hypot(total_snr.get(i,0.),v))
+        if total_snr[i]>=threshold and i not in combined:
+            new_combined.add(i)
+    combined.update(new_combined)
+    if not independent.issubset(combined):
+        raise RuntimeError("Independent detections must be included in combined detections.")
+    return len(new),len(new_combined),len(raw)
+
+
+
 def select_linearj_scaled(
     reference_times, windows, matrices, budget, overhead, multiplier,
     cutoff, objective="E", depth=2, beam_width=8,
@@ -2801,6 +2971,8 @@ def configure_life_chronological_policy(
         "linearj",
         "linearj_native",
         "linearj_scaled",
+        "linearj_native_revisit",
+        "linearj_scaled_revisit",
         "slsqp",
         "ayo",
         "lifesimft_greedy",
@@ -2824,6 +2996,8 @@ def configure_life_chronological_policy(
         "linearj",
         "linearj_native",
         "linearj_scaled",
+        "linearj_native_revisit",
+        "linearj_scaled_revisit",
     ):
         raise NotImplementedError(
             "P optimization is not yet implemented for this policy."
@@ -2844,7 +3018,8 @@ def configure_life_chronological_policy(
     config["policy"] = policy
     config["objective"] = objective
 
-    if policy in ("linearj", "linearj_native", "linearj_scaled"):
+    if policy in ("linearj", "linearj_native", "linearj_scaled",
+                  "linearj_native_revisit", "linearj_scaled_revisit"):
         if (
             isinstance(linearj_depth, bool)
             or not isinstance(linearj_depth, (int, np.integer))
@@ -2949,6 +3124,42 @@ def configure_life_chronological_policy(
     budget = config["end"]
     overhead = config["overhead"]
     multiplier = config["multiplier"]
+
+    if policy in ("linearj_native_revisit", "linearj_scaled_revisit"):
+        sInds=np.arange(TL.nStars)
+        reference=self.calc_targ_intTime(
+            sInds,self.TimeKeeping.currentTimeAbs+np.full(TL.nStars,overhead)*u.day,mode
+        ).to_value(u.day)
+        reference=np.asarray(reference,dtype=float).copy()
+        reference[~np.isin(sInds,self.intTimeFilterInds)]=np.nan
+        windows=windows_from_keepout(config["grid"],self.koMaps[mode["syst"]["name"]])
+        alpha=1.0
+        trials=[]
+        if policy=="linearj_scaled_revisit":
+            # Retain the original single-visit calibration, not a new revisit
+            # optimized scale. This isolates the effect of enabling revisits.
+            alpha, _, trials=select_linearj_scaled(
+                reference,windows,config["planning_matrices"],budget,overhead,
+                multiplier,config["cutoff"],objective=objective,
+                depth=config["linearj_depth"],beam_width=beam_width,
+            )
+        wait=91.25 if self.revisit_wait is None else float(self.revisit_wait.to_value(u.day))
+        cap=int(self.nVisitsMax)
+        visits=select_linearj_revisit(
+            alpha*reference,windows,config["planning_matrices"],budget,overhead,
+            multiplier,config["cutoff"],objective=objective,
+            depth=config["linearj_depth"],beam_width=beam_width,
+            max_visits=cap,revisit_wait=wait,
+        )
+        config["linearj_reference_times"]=reference
+        config["linearj_scale"]=float(alpha)
+        config["linearj_scale_trials"]=trials
+        config["linearj_revisit_wait"]=wait
+        config["linearj_revisit_cap"]=cap
+        config["windowed_visits"]=visits
+        # No single-visit planned_allocation or planned E/P: that accounting
+        # would treat repeats incorrectly. The explicit schedule is the plan.
+        return
 
     if policy in ("linearj_native", "linearj_scaled"):
         # Same physical reference-planet time API as the unconfigured
@@ -3730,8 +3941,13 @@ def static_probability_actions(self, now, visited):
     return None, [], False
 
 
-def next_windowed_visit(config, visited):
-    """Return the first unexecuted reserved observation."""
+def next_windowed_visit(config, visited, completed_visits=None):
+    """Return the next reservation, by visit index for revisit policies."""
+    if config.get("policy") in ("linearj_native_revisit", "linearj_scaled_revisit"):
+        if completed_visits is None or completed_visits < 0:
+            raise ValueError("Revisit dispatch requires completed observation count.")
+        visits=config["windowed_visits"]
+        return visits[completed_visits] if completed_visits < len(visits) else None
     return next(
         (visit for visit in config["windowed_visits"] if visit.star not in visited),
         None,
@@ -3744,7 +3960,7 @@ def _life_lookahead_search(self, now, visited):
     config["recovery_active"] = False
 
     if config["policy"] in WINDOWED_POLICIES:
-        visit = next_windowed_visit(config, visited)
+        visit = next_windowed_visit(config, visited, int(np.sum(self.starVisits)))
 
         if visit is None:
             return None

@@ -1448,6 +1448,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
             ("linearj_native", 2, "P"),
             ("linearj_scaled", 2, "E"),
             ("linearj_scaled", 2, "P"),
+            ("linearj_native_revisit", 2, "E"),
+            ("linearj_scaled_revisit", 2, "P"),
             ("lifesimft_greedy", 1, "E"),
             ("lifesimft_greedy", 1, "P"),
             ("lifesimft_greedy_window", 1, "E"),
@@ -1464,7 +1466,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 tl = survey.TargetList
 
-                if policy in ("greedy", "random", "slsqp", "slsqp_window", "linearj_native", "linearj_scaled"):
+                if policy in ("greedy", "random", "slsqp", "slsqp_window", "linearj_native", "linearj_scaled", "linearj_native_revisit", "linearj_scaled_revisit"):
                     for sInd in range(tl.nStars):
                         matrix = survey.Completeness.get_ppop_detection_times(
                             tl,
@@ -1477,13 +1479,17 @@ class TestLIFESurveySimulation(unittest.TestCase):
                         if finite.size:
                             tl.int_tmin[sInd] = 1.01 * np.min(finite)
 
-                if policy in ("linearj_native", "linearj_scaled"):
+                if policy in ("linearj_native", "linearj_scaled", "linearj_native_revisit", "linearj_scaled_revisit"):
                     # Test reference times were deliberately set above, so
                     # update the synthetic eligibility filter consistently.
                     survey.intTimeFilterInds = np.flatnonzero(
                         np.isfinite(tl.int_tmin.to_value(u.day))
                         & (tl.int_tmin.to_value(u.day) > 0)
                     )
+
+                if policy.endswith("_revisit"):
+                    survey.revisit_wait = 0.1 * u.day
+                    survey.nVisitsMax = 2
 
                 survey.configure_life_chronological_policy(
                     policy=policy,
@@ -1492,7 +1498,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
                     random_seed=42,
                     n_bins=400,
                     objective=objective,
-                    linearj_depth=depth if policy in ("linearj", "linearj_native", "linearj_scaled") else 2,
+                    linearj_depth=depth if policy in ("linearj", "linearj_native", "linearj_scaled", "linearj_native_revisit", "linearj_scaled_revisit") else 2,
                 )
 
                 self.assertEqual(
@@ -1514,12 +1520,14 @@ class TestLIFESurveySimulation(unittest.TestCase):
                     "linearj",
                     "linearj_native",
                     "linearj_scaled",
+                    "linearj_native_revisit",
+                    "linearj_scaled_revisit",
                 ):
                     visits = survey._life_lookahead_config["windowed_visits"]
 
                     self.assertEqual(len(survey.DRM), len(visits))
 
-                    if policy in ("linearj_native", "linearj_scaled"):
+                    if policy in ("linearj_native", "linearj_scaled", "linearj_native_revisit", "linearj_scaled_revisit"):
                         reference = survey._life_lookahead_config["linearj_reference_times"]
                         for visit in visits:
                             self.assertEqual(visit.exposure, reference[visit.star] * survey._life_lookahead_config.get("linearj_scale", 1.0))
@@ -1541,7 +1549,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 self.assertGreater(len(survey.DRM), 0)
 
-                self.assertTrue(np.all(survey.starVisits <= 1))
+                self.assertTrue(np.all(survey.starVisits <= (2 if policy.endswith("_revisit") else 1)))
 
                 self.assertLessEqual(
                     survey.TimeKeeping.currentTimeNorm,

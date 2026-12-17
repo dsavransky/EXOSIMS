@@ -420,6 +420,7 @@ WINDOWED_POLICIES = (
     "linearj_scaled",
     "linearj_native_revisit",
     "linearj_scaled_revisit",
+    "linearj_exosims",
     "lifesimft_greedy_window",
     "ayo_window",
     "slsqp_window",
@@ -2973,6 +2974,7 @@ def configure_life_chronological_policy(
         "linearj_scaled",
         "linearj_native_revisit",
         "linearj_scaled_revisit",
+        "linearj_exosims",
         "slsqp",
         "ayo",
         "lifesimft_greedy",
@@ -2998,6 +3000,7 @@ def configure_life_chronological_policy(
         "linearj_scaled",
         "linearj_native_revisit",
         "linearj_scaled_revisit",
+        "linearj_exosims",
     ):
         raise NotImplementedError(
             "P optimization is not yet implemented for this policy."
@@ -3019,7 +3022,7 @@ def configure_life_chronological_policy(
     config["objective"] = objective
 
     if policy in ("linearj", "linearj_native", "linearj_scaled",
-                  "linearj_native_revisit", "linearj_scaled_revisit"):
+                  "linearj_native_revisit", "linearj_scaled_revisit", "linearj_exosims"):
         if (
             isinstance(linearj_depth, bool)
             or not isinstance(linearj_depth, (int, np.integer))
@@ -3124,6 +3127,37 @@ def configure_life_chronological_policy(
     budget = config["end"]
     overhead = config["overhead"]
     multiplier = config["multiplier"]
+
+    if policy == "linearj_exosims":
+        from EXOSIMS.util.LIFELinearJReference import select_reference_visits
+        tables = getattr(self, "_life_reference_visit_tables", None)
+        if tables is None:
+            raise ValueError("Prepare independent dynamic completeness tables first.")
+        if linearj_depth != 2:
+            raise ValueError("The upstream LinearJ reference uses two traversal steps.")
+        sInds = np.arange(TL.nStars)
+        reference = self.calc_targ_intTime(
+            sInds, self.TimeKeeping.currentTimeAbs + np.full(TL.nStars, overhead)*u.day, mode
+        ).to_value(u.day).copy()
+        reference[~np.isin(sInds,self.intTimeFilterInds)] = np.nan
+        np.testing.assert_array_equal(reference, tables["reference"])
+        windows = windows_from_keepout(config["grid"],self.koMaps[mode["syst"]["name"]])
+        wait = 91.25 if self.revisit_wait is None else float(self.revisit_wait.to_value(u.day))
+        cap = int(self.nVisitsMax)
+        config["windowed_visits"] = select_reference_visits(
+            reference, windows, tables["counts"], tables["first"], budget, overhead,
+            multiplier, config["cutoff"], objective, cap=cap, revisit_wait=wait,
+            seed=random_seed,
+        )
+        config["linearj_reference_times"] = reference
+        config["linearj_scale"] = 1.0
+        config["linearj_scale_trials"] = []
+        config["linearj_revisit_wait"] = wait
+        config["linearj_revisit_cap"] = cap
+        # The P reference cost is star-local completeness, not joint mission P.
+        config.pop("covered", None)
+        config.pop("coverage_thresholds", None)
+        return
 
     if policy in ("linearj_native_revisit", "linearj_scaled_revisit"):
         sInds=np.arange(TL.nStars)
@@ -3943,7 +3977,7 @@ def static_probability_actions(self, now, visited):
 
 def next_windowed_visit(config, visited, completed_visits=None):
     """Return the next reservation, by visit index for revisit policies."""
-    if config.get("policy") in ("linearj_native_revisit", "linearj_scaled_revisit"):
+    if config.get("policy") in ("linearj_native_revisit", "linearj_scaled_revisit", "linearj_exosims"):
         if completed_visits is None or completed_visits < 0:
             raise ValueError("Revisit dispatch requires completed observation count.")
         visits=config["windowed_visits"]
@@ -3970,6 +4004,11 @@ def _life_lookahead_search(self, now, visited):
 
         if now > visit.departure + 1e-9:
             raise RuntimeError("Visibility-aware scheduler missed a reserved visit.")
+
+        if config["policy"] == "linearj_exosims":
+            # Only exposure is executed by _next_life_lookahead_target;
+            # the precomputed reference traversal already chose this action.
+            return (visit.star, visit.exposure, visit.end-visit.departure, 0.)
 
         matrix = config["planning_matrices"][visit.star]
 

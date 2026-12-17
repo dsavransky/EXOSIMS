@@ -1282,7 +1282,7 @@ class LIFESurveySimulation(SurveySimulation):
             return {}, None, None, None
 
         sInd, exposure, _, _ = action
-        if config.get("policy") in ("linearj_native_revisit", "linearj_scaled_revisit"):
+        if config.get("policy") in ("linearj_native_revisit", "linearj_scaled_revisit", "linearj_exosims"):
             if self.starVisits[sInd] >= self.nVisitsMax:
                 raise RuntimeError("Reserved revisit exceeds visit cap.")
 

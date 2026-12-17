@@ -14,6 +14,7 @@ from EXOSIMS.util.LIFEScheduling import (
     smooth_joint_probability,
     select_linearj,
     select_linearj_native,
+    select_linearj_scaled,
     pack_window_order,
 )
 
@@ -104,6 +105,47 @@ class TestLIFELinearJNative(unittest.TestCase):
         visits = select_linearj_native([np.nan, 10.], [np.array([[0., 2.]])]*2,
                                         [np.ones((2,1))]*2, 2., 0., 1., 2.)
         self.assertEqual(visits, ())
+
+
+class TestLIFELinearJScaled(unittest.TestCase):
+    def test_single_scale_improves_science_time(self):
+        refs = np.array([1., 2., 1.])
+        windows = [np.array([[0., 12.]])] * 3
+        matrices = [np.ones((3, 1))] * 3
+        alpha, visits, trials = select_linearj_scaled(
+            refs, windows, matrices, 12., .1, 1., 12.
+        )
+        self.assertGreater(sum(v.exposure for v in visits), 4.)
+        for v in visits:
+            self.assertEqual(v.exposure, alpha * refs[v.star])
+        self.assertLessEqual(visits[-1].end, 12.)
+        self.assertEqual(sum(t["selected"] for t in trials), 1)
+        self.assertTrue(any(t["alpha"] == 1. for t in trials))
+        self.assertEqual(len({v.star for v in visits}), len(visits))
+
+    def test_visibility_nonmonotone_and_deterministic(self):
+        refs = np.array([1., 2., np.nan])
+        windows = [np.array([[0., 2.], [4., 6.]]),
+                   np.array([[0., 6.]]), np.array([[0., 6.]])]
+        matrices = [np.ones((4, 1))] * 3
+        a = select_linearj_scaled(refs, windows, matrices, 6., .2, 1., 4., "P")
+        b = select_linearj_scaled(refs, windows, matrices, 6., .2, 1., 4., "P")
+        self.assertEqual(a, b)
+        scale, visits, trials = a
+        for v in visits:
+            self.assertEqual(v.exposure, scale * refs[v.star])
+            self.assertTrue(any(start <= v.start and v.end <= end
+                                for start, end in windows[v.star]))
+        self.assertGreaterEqual(sum(v.exposure for v in visits),
+                                next(t["science_days"] for t in trials if t["alpha"]==1.))
+
+    def test_no_budget_for_observation(self):
+        alpha, visits, trials = select_linearj_scaled(
+            [1.], [np.array([[0., .5]])], [np.ones((2, 1))], .5, 1., 1., 2.
+        )
+        self.assertEqual(alpha, 1.)
+        self.assertEqual(visits, ())
+        self.assertTrue(trials[0]["selected"])
 
 
 class TestLIFEScheduling(unittest.TestCase):

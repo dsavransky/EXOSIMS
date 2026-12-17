@@ -847,6 +847,7 @@ class LIFESurveySimulation(SurveySimulation):
         Greedy and randomized scheduling use fixed reference integration
         times. LinearJ uses windowed aHGS allocation and fixed-exposure resequencing.
         LinearJ-native uses independent physical reference integration times.
+        LinearJ-scaled calibrates a common multiplier for reference times.
         Allocation-based policies
         initialize exposure allocations and apply visibility
         filtering.

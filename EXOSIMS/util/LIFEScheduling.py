@@ -417,6 +417,7 @@ def windows_from_keepout(grid, visible, margin=2e-9):
 WINDOWED_POLICIES = (
     "linearj",
     "linearj_native",
+    "linearj_scaled",
     "lifesimft_greedy_window",
     "ayo_window",
     "slsqp_window",
@@ -2587,6 +2588,99 @@ def select_linearj_native(
     return tuple(result)
 
 
+def select_linearj_scaled(
+    reference_times, windows, matrices, budget, overhead, multiplier,
+    cutoff, objective="E", depth=2, beam_width=8,
+):
+    """Calibrate one common reference-exposure multiplier before evaluation.
+
+    Keep the native LinearJ traversal and relative physical reference times.
+    The scale search ranks feasible schedules by science integration days,
+    NOT their expected yield or held-out detections. The unscaled schedule
+    is always a candidate. Visibility can make utilization nonmonotone, so
+    use a bounded explicit grid rather than a monotonic root finder.
+
+    Returns (scale, visits, trial_records). No per-target exposure optimizer.
+    """
+    reference = np.asarray(reference_times, dtype=float)
+    records = []
+
+    def trial(alpha):
+        alpha = float(alpha)
+        if not np.isfinite(alpha) or alpha <= 0:
+            raise ValueError("Invalid LinearJ scale.")
+        with np.errstate(over="ignore", invalid="ignore"):
+            scaled = reference * alpha
+        visits = select_linearj_native(
+            scaled, windows, matrices, budget, overhead, multiplier, cutoff,
+            objective=objective, depth=depth, beam_width=beam_width,
+        )
+        science = float(sum(v.exposure for v in visits))
+        observation = float(multiplier * science + overhead * len(visits))
+        final = float(visits[-1].end) if visits else 0.0
+        row = dict(
+            alpha=alpha, targets=len(visits), science_days=science,
+            observation_days=observation, idle_days=max(0., final-observation),
+            tail_days=max(0., budget-final),
+        )
+        records.append(row)
+        return visits, row
+
+    baseline, base = trial(1.0)
+    if budget <= overhead:
+        base["selected"] = True
+        return 1.0, baseline, records
+
+    # Anchor: science time that could be spent if the unscaled target count
+    # were preserved. This is an estimate, not an assertion of feasibility.
+    if base["science_days"] > 0:
+        available = max(0., budget - overhead * base["targets"])
+        anchor = available / (multiplier * base["science_days"])
+    else:
+        valid = reference[np.isfinite(reference) & (reference > 0)]
+        anchor = (min(1., (budget-overhead)/(multiplier*float(valid.min())))
+                  if valid.size else 1.)
+    if not np.isfinite(anchor) or anchor <= 0:
+        anchor = 1.
+    # Nine log-spaced scales within a factor two of the anchor, plus alpha=1.
+    # A bounded scale range avoids an unconstrained search that could select
+    # a single arbitrarily long observation just to fill the mission.
+    scales = np.unique(np.r_[1., np.geomspace(anchor/2., anchor*2., 9)])
+    best_visits, best = baseline, base
+
+    def rank(row):
+        # Primary: more actual science integration; tie: closest to native.
+        return (-row["science_days"], abs(np.log(row["alpha"])),
+                row["alpha"])
+
+    for alpha in scales:
+        if alpha == 1.:
+            continue
+        visits, row = trial(alpha)
+        if rank(row) < rank(best):
+            best_visits, best = visits, row
+
+    # Refine locally between neighbouring tested scales; no assumption of
+    # monotonic feasibility. Use the same selection criterion.
+    pos = int(np.flatnonzero(scales == best["alpha"])[0])
+    refine = []
+    if pos:
+        refine.append(float(np.exp((np.log(scales[pos-1])+np.log(scales[pos]))/2)))
+    if pos+1 < len(scales):
+        refine.append(float(np.exp((np.log(scales[pos])+np.log(scales[pos+1]))/2)))
+    for alpha in refine:
+        if any(row["alpha"] == alpha for row in records):
+            continue
+        visits, row = trial(alpha)
+        if rank(row) < rank(best):
+            best_visits, best = visits, row
+
+    for row in records:
+        row["selected"] = row is best
+        row["anchor"] = float(anchor)
+    return best["alpha"], best_visits, records
+
+
 # ============================================================
 # Lookahead - Bounded beam search
 # ============================================================
@@ -2689,6 +2783,7 @@ def configure_life_chronological_policy(
     Greedy and randomized scheduling use fixed reference integration times.
     LinearJ uses windowed aHGS allocation followed by bounded resequencing.
     LinearJ-native uses independent physical reference integration times.
+    LinearJ-scaled calibrates a single common multiplier on those times.
 
     LinearJ maximizes cumulative reward over feasible fixed-exposure prefixes. Its traversal depth is controlled by
     linearj_depth, which defaults to two as in upstream EXOSIMS.
@@ -2705,6 +2800,7 @@ def configure_life_chronological_policy(
         "random",
         "linearj",
         "linearj_native",
+        "linearj_scaled",
         "slsqp",
         "ayo",
         "lifesimft_greedy",
@@ -2727,6 +2823,7 @@ def configure_life_chronological_policy(
         "slsqp_window",
         "linearj",
         "linearj_native",
+        "linearj_scaled",
     ):
         raise NotImplementedError(
             "P optimization is not yet implemented for this policy."
@@ -2747,7 +2844,7 @@ def configure_life_chronological_policy(
     config["policy"] = policy
     config["objective"] = objective
 
-    if policy in ("linearj", "linearj_native"):
+    if policy in ("linearj", "linearj_native", "linearj_scaled"):
         if (
             isinstance(linearj_depth, bool)
             or not isinstance(linearj_depth, (int, np.integer))
@@ -2853,7 +2950,7 @@ def configure_life_chronological_policy(
     overhead = config["overhead"]
     multiplier = config["multiplier"]
 
-    if policy == "linearj_native":
+    if policy in ("linearj_native", "linearj_scaled"):
         # Same physical reference-planet time API as the unconfigured
         # LIFE native survey. Candidate times are not a global allocation.
         sInds = np.arange(TL.nStars)
@@ -2869,11 +2966,20 @@ def configure_life_chronological_policy(
         windows = windows_from_keepout(
             config["grid"], self.koMaps[mode["syst"]["name"]]
         )
-        visits = select_linearj_native(
-            reference_times, windows, config["planning_matrices"], budget,
-            overhead, multiplier, config["cutoff"], objective=objective,
-            depth=config["linearj_depth"], beam_width=beam_width,
-        )
+        if policy == "linearj_scaled":
+            alpha, visits, trials = select_linearj_scaled(
+                reference_times, windows, config["planning_matrices"], budget,
+                overhead, multiplier, config["cutoff"], objective=objective,
+                depth=config["linearj_depth"], beam_width=beam_width,
+            )
+            config["linearj_scale"] = float(alpha)
+            config["linearj_scale_trials"] = trials
+        else:
+            visits = select_linearj_native(
+                reference_times, windows, config["planning_matrices"], budget,
+                overhead, multiplier, config["cutoff"], objective=objective,
+                depth=config["linearj_depth"], beam_width=beam_width,
+            )
         # Record executed reservations after independent selection; there
         # was no budget-wide optimizer before the selection.
         allocation = np.zeros(TL.nStars)

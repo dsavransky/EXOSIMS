@@ -1576,46 +1576,21 @@ def refine_life_slsqp(
     n_bins=400,
     objective="E",
     thresholds=None,
-    candidate_indices=None,
-    covered=None,
 ):
-    """Run the upstream-style continuous solve with a supplied warm start.
+    """Refine a static all-target LIFE allocation using SLSQP.
 
-    Initial optimization includes every target. Dynamic optimization includes
-    only the unvisited initially eligible targets visible at the exposure start.
-    No BILP is rerun here. Planning curves retain fixed reference backgrounds.
-    LIFE charges remaining mission time, including its integration multiplier;
-    unlike upstream's dynamic full-mission constraint, this prevents overruns.
-    A dynamic warm start may be infeasible after waiting; pass it (clipped to
-    bounds) to SLSQP as upstream does. Never return an infeasible fallback.
-    Covered planning universes contribute zero marginal P, with the original
-    universe denominator retained. This is a P-specific extension.
+    Optimize expected yield or joint detection probability using
+    fixed-reference planning physics and exact allocation scoring.
+    Reject allocations that violate the physical mission budget.
     """
     TL = self.TargetList
     comp = self.Completeness
-    dynamic = candidate_indices is not None
-    sInds = (
-        np.arange(TL.nStars)
-        if not dynamic
-        else np.asarray(candidate_indices, dtype=int)
-    )
-    if (
-        sInds.ndim != 1
-        or np.any(sInds < 0)
-        or np.any(sInds >= TL.nStars)
-        or np.unique(sInds).size != sInds.size
-    ):
-        raise ValueError("Invalid LIFE SLSQP candidate indices.")
+    sInds = np.arange(TL.nStars)
     if objective not in ("E", "P"):
         raise ValueError("Objective must be E or P.")
     if objective == "P":
         _, thresholds = _joint_probability_inputs(np.zeros(TL.nStars), thresholds)
-        thresholds = thresholds[sInds].copy()
-        if covered is not None:
-            mask = np.asarray(covered, dtype=bool)
-            if mask.shape != (thresholds.shape[1],):
-                raise ValueError("Invalid covered planning universe mask.")
-            thresholds[:, mask] = np.inf
+        thresholds = thresholds.copy()
     allocation = np.zeros(TL.nStars)
     total = float(budget.to_value(u.day))
     overhead = float(
@@ -1636,10 +1611,8 @@ def refine_life_slsqp(
     if not np.any(t0 > 0):
         return allocation * u.day
     if upper <= 0:
-        if dynamic:
-            return allocation * u.day
         raise RuntimeError("Initial LIFE allocation is infeasible.")
-    if not dynamic and np.any(t0 > upper + 1e-10):
+    if np.any(t0 > upper + 1e-10):
         raise RuntimeError("Initial LIFE allocation is infeasible.")
     t0 = np.minimum(t0, upper)
 
@@ -1652,7 +1625,7 @@ def refine_life_slsqp(
     # Apply upstream minimum exposure before exact seed comparison.
     t0[t0 < active_min] = 0.0
     seed_feasible = cost(t0) <= total + 1e-10
-    if not dynamic and not seed_feasible:
+    if not seed_feasible:
         raise RuntimeError("Initial LIFE allocation exceeds budget.")
 
     def objective_function(t):
@@ -1752,8 +1725,6 @@ def refine_life_slsqp(
         "returned_seed": bool(fallback),
         "n_variables": int(sInds.size),
         "budget_repair_days": max(0.0, excess),
-        "warm_start_feasible": bool(seed_feasible),
-        "dynamic": bool(dynamic),
     }
     allocation[sInds] = t0 if fallback else optimized
     return allocation * u.day
@@ -1762,172 +1733,6 @@ def refine_life_slsqp(
 # ============================================================
 # AYO - Sacrifice and redistribution
 # ============================================================
-
-
-def refine_probability_allocation(self, budget, mode, initial, thresholds, n_bins=400):
-    """Improve expected yield while preserving probability coverage."""
-    TL = self.TargetList
-    comp = self.Completeness
-
-    initial_days, thresholds = _joint_probability_inputs(
-        initial.to_value(u.day), thresholds
-    )
-
-    indices = np.flatnonzero(initial_days > 0)
-
-    diagnostics = {
-        "solver_attempted": False,
-        "solver_success": None,
-        "solver_iterations": 0,
-        "solver_message": None,
-        "accepted": False,
-        "reason": None,
-        "n_variables": int(indices.size),
-    }
-
-    self._life_slsqp_secondary_optimization = diagnostics
-
-    def retain_initial(reason):
-        diagnostics["reason"] = reason
-        return initial.copy()
-
-    if indices.size == 0:
-        return retain_initial("no_active_targets")
-
-    total = float(budget.to_value(u.day))
-
-    overhead = float(
-        (self.Observatory.settlingTime + mode["syst"]["ohTime"]).to_value(u.day)
-    )
-
-    multiplier = float(mode["timeMultiplier"])
-
-    available = (total - overhead * indices.size) / multiplier
-
-    upper = min(
-        available,
-        self.OpticalSystem.intCutoff.to_value(u.day) / multiplier,
-    )
-
-    t0 = initial_days[indices].copy()
-
-    if t0.sum() > available + 1e-9:
-        raise RuntimeError("Probability allocation exceeds budget.")
-
-    active_thresholds = thresholds[indices]
-
-    detected = active_thresholds <= t0[:, None]
-
-    minimum_times = np.max(
-        np.where(detected, active_thresholds, 0.0),
-        axis=1,
-        initial=0.0,
-    )
-
-    minimum = (0.1 * u.s).to_value(u.day)
-
-    lower = np.maximum(
-        minimum_times,
-        np.minimum(t0, minimum),
-    )
-
-    if available - lower.sum() <= 1e-10:
-        return retain_initial("no_redistributable_time")
-
-    previous_config = getattr(comp, "_continuous_completeness_config", None)
-
-    try:
-        comp.configure_continuous_completeness(
-            max_time=upper * u.day,
-            n_bins=n_bins,
-        )
-
-        result = minimize(
-            lambda t: self.life_expected_yield_objective(t, indices, mode),
-            t0,
-            jac=True,
-            method="SLSQP",
-            bounds=[(float(lo), upper) for lo in lower],
-            constraints={
-                "type": "ineq",
-                "fun": lambda t: available - t.sum(),
-                "jac": lambda t: -np.ones_like(t),
-            },
-            options={
-                "maxiter": 60,
-                "ftol": 1e-3,
-            },
-        )
-
-    finally:
-        if previous_config is None:
-            comp.configure_continuous_completeness()
-        else:
-            seconds, previous_bins = previous_config
-
-            comp.configure_continuous_completeness(
-                max_time=seconds * u.s,
-                n_bins=previous_bins,
-            )
-
-    diagnostics.update(
-        solver_attempted=True,
-        solver_success=bool(result.success),
-        solver_iterations=int(result.nit),
-        solver_message=str(result.message),
-    )
-
-    if not result.success:
-        return retain_initial("solver_failure")
-
-    optimized = np.asarray(result.x, dtype=float)
-
-    if (
-        optimized.shape != t0.shape
-        or np.any(~np.isfinite(optimized))
-        or np.any(optimized < lower)
-        or np.any(optimized > upper)
-        or optimized.sum() > available + 1e-10
-    ):
-        return retain_initial("infeasible_solution")
-
-    candidate = initial_days.copy()
-    candidate[indices] = optimized
-
-    original_probability = exact_joint_probability(initial_days, thresholds)
-
-    candidate_probability = exact_joint_probability(candidate, thresholds)
-
-    diagnostics["initial_probability"] = original_probability
-    diagnostics["candidate_probability"] = candidate_probability
-
-    if candidate_probability < original_probability:
-        return retain_initial("probability_loss")
-
-    def exact_expected_yield(times):
-        statistics = comp.get_ppop_detection_statistics(
-            times * u.day,
-            TL,
-            indices,
-            mode,
-            continuous=False,
-        )
-
-        return float(np.sum(statistics["expected_detections"]))
-
-    initial_yield = exact_expected_yield(t0)
-    candidate_yield = exact_expected_yield(optimized)
-
-    diagnostics["initial_expected_yield"] = initial_yield
-    diagnostics["candidate_expected_yield"] = candidate_yield
-
-    if candidate_yield <= initial_yield:
-        return retain_initial("no_exact_yield_improvement")
-
-    diagnostics["accepted"] = True
-    diagnostics["reason"] = "accepted"
-
-    return candidate * u.day
 
 
 def allocate_ayo(

@@ -787,7 +787,7 @@ class LIFESurveySimulation(SurveySimulation):
 
     def configure_life_chronological_policy(
         self,
-        policy="lifesimft_greedy_window",
+        policy="mgg",
         ayo_candidate_limit=8,
         random_seed=42,
         n_bins=400,

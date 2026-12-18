@@ -416,8 +416,8 @@ def windows_from_keepout(grid, visible, margin=2e-9):
 
 WINDOWED_POLICIES = (
     "linearj",
-    "lifesimft_greedy_window",
-    "slsqp_window",
+    "mgg",
+    "slsqp",
 )
 
 
@@ -2433,7 +2433,7 @@ def _linearj_reference_cost_choice(candidates, old, counts, reward, epoch, budge
 
 def configure_life_chronological_policy(
     self,
-    policy="lifesimft_greedy_window",
+    policy="mgg",
     ayo_candidate_limit=8,
     random_seed=42,
     n_bins=400,
@@ -2442,9 +2442,9 @@ def configure_life_chronological_policy(
 ):
     """Configure MGG-W, AYO, SLSQP-W or LinearJ for objective E or P."""
     if policy not in (
-        "lifesimft_greedy_window",
+        "mgg",
         "ayo",
-        "slsqp_window",
+        "slsqp",
         "linearj",
     ):
         raise ValueError("Unknown LIFE scheduling policy.")
@@ -2544,7 +2544,7 @@ def configure_life_chronological_policy(
         config["linearj_reference_ratio"] = ratio
         config["linearj_diagnostics"] = records
 
-    elif policy == "lifesimft_greedy_window":
+    elif policy == "mgg":
         windows = windows_from_keepout(
             config["grid"],
             self.koMaps[mode["syst"]["name"]],
@@ -2565,7 +2565,7 @@ def configure_life_chronological_policy(
 
         config["windowed_visits"] = visits
 
-    elif policy == "slsqp_window":
+    elif policy == "slsqp":
         windows = windows_from_keepout(
             config["grid"], self.koMaps[mode["syst"]["name"]]
         )

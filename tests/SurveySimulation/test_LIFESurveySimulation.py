@@ -984,10 +984,10 @@ class TestLIFESurveySimulation(unittest.TestCase):
             ("ayo", "P"),
             ("linearj", "E"),
             ("linearj", "P"),
-            ("lifesimft_greedy_window", "E"),
-            ("lifesimft_greedy_window", "P"),
-            ("slsqp_window", "E"),
-            ("slsqp_window", "P"),
+            ("mgg", "E"),
+            ("mgg", "P"),
+            ("slsqp", "E"),
+            ("slsqp", "P"),
         )
 
         for policy, objective in configurations:
@@ -996,7 +996,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 tl = survey.TargetList
 
-                if policy in ("slsqp_window", "linearj"):
+                if policy in ("slsqp", "linearj"):
                     for sInd in range(tl.nStars):
                         matrix = survey.Completeness.get_ppop_detection_times(
                             tl,
@@ -1038,8 +1038,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 survey.run_sim()
 
                 if policy in (
-                    "lifesimft_greedy_window",
-                    "slsqp_window",
+                    "mgg",
+                    "slsqp",
                     "linearj",
                 ):
                     visits = survey._life_scheduling_config["windowed_visits"]

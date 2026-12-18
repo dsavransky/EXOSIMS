@@ -2622,35 +2622,20 @@ def _linearj_reference_cost_choice(candidates, old, counts, reward, epoch, budge
 
 
 # ============================================================
-# Lookahead - Bounded beam search
+# Chronological scheduling and target dispatch
 # ============================================================
 
 
 def configure_life_chronological_policy(
     self,
     policy="lifesimft_greedy_window",
-    depth=1,
-    beam_width=8,
+    ayo_candidate_limit=8,
     random_seed=42,
     n_bins=400,
     objective="E",
-    slsqp_static_opt_times=False,
     recover_unused_time=False,
-    linearj_depth=2,
 ):
-    """Configure a chronological LIFE scheduling policy.
-
-    Greedy and randomized scheduling use fixed reference integration times.
-    LinearJ uses independent reference times and flexible visibility windows.
-
-    LinearJ uses two-step cost-based traversal with mission-wide E/P rewards.
-    Allocation-based policies use common visibility and resource
-    filtering.
-    SLSQP defaults to dynamic warm-start reoptimization, as upstream does.
-    Set slsqp_static_opt_times=True to retain fixed integration times.
-    Both modes use fixed-reference LIFE planning physics and maxC dispatch
-    (marginal joint P for the extension).
-    """
+    """Configure MGG-W, AYO, SLSQP-W or LinearJ for objective E or P."""
     if policy not in (
         "lifesimft_greedy_window",
         "ayo",
@@ -2668,19 +2653,13 @@ def configure_life_chronological_policy(
     if np.any(self.starVisits):
         raise ValueError("Configure the policy before observations.")
 
-    self.configure_life_lookahead(
-        depth=1,
-        beam_width=beam_width,
+    self._initialize_life_planning(
+        ayo_candidate_limit=ayo_candidate_limit,
     )
 
-    config = self._life_lookahead_config
+    config = self._life_scheduling_config
     config["policy"] = policy
     config["objective"] = objective
-
-    if policy == "linearj":
-        if linearj_depth != 2:
-            raise ValueError("LinearJ requires depth two.")
-        config["linearj_depth"] = 2
 
     if objective == "P":
         thresholds = np.stack(
@@ -2989,7 +2968,7 @@ def configure_life_chronological_policy(
 
 def recovery_future_actions(self, now, visited, *, objective=None):
     """Find productive observations outside the initial allocation."""
-    config = self._life_lookahead_config
+    config = self._life_scheduling_config
 
     options = config.get("recovery_options")
 
@@ -3014,7 +2993,7 @@ def recovery_future_actions(self, now, visited, *, objective=None):
 
     if objective != "E" and covered is not None and not np.all(covered):
         for epoch in epochs:
-            actions = self._life_lookahead_actions(
+            actions = self._life_candidate_actions(
                 float(epoch),
                 visited,
                 covered=covered,
@@ -3028,7 +3007,7 @@ def recovery_future_actions(self, now, visited, *, objective=None):
         return None, []
 
     for epoch in epochs:
-        actions = self._life_lookahead_actions(
+        actions = self._life_candidate_actions(
             float(epoch),
             visited,
             expected_yield=True,
@@ -3043,7 +3022,7 @@ def recovery_future_actions(self, now, visited, *, objective=None):
 
 def static_probability_actions(self, now, visited):
     """Search allocated and recovery exposures in objective order."""
-    config = self._life_lookahead_config
+    config = self._life_scheduling_config
 
     epoch, actions = self._life_future_actions(
         now,
@@ -3096,9 +3075,9 @@ def next_windowed_visit(config, visited):
     )
 
 
-def _life_lookahead_search(self, now, visited):
-    """Return the first action of a bounded lookahead search."""
-    config = self._life_lookahead_config
+def _select_life_action(self, now, visited):
+    """Select the next feasible scheduled observation."""
+    config = self._life_scheduling_config
     config["recovery_active"] = False
 
     if config["policy"] in WINDOWED_POLICIES:
@@ -3148,7 +3127,7 @@ def _life_lookahead_search(self, now, visited):
         config["recovery_active"] = recovered
         return actions[0]
 
-    actions = self._life_lookahead_actions(now, visited)
+    actions = self._life_candidate_actions(now, visited)
 
     if not actions:
         if "recovery_options" in config:
@@ -3168,7 +3147,7 @@ def _life_lookahead_search(self, now, visited):
     epoch, actions = self._life_future_actions(now, visited)
 
     return min(
-        actions[:config["beam_width"]],
+        actions[:config["ayo_candidate_limit"]],
         key=lambda a: (
             -a[3] / (epoch + a[2] - now),
             -a[3],

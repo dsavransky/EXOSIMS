@@ -81,7 +81,7 @@ class LIFESurveySimulation(SurveySimulation):
             # The newly selected universe is already initialized.
             rewindPlanets = False
 
-        self._life_lookahead_config = None
+        self._life_scheduling_config = None
 
         return super().reset_sim(
             genNewPlanets=False,
@@ -482,7 +482,7 @@ class LIFESurveySimulation(SurveySimulation):
             Visibility is sampled using the existing keepout grid rather
             than continuously optimized observation start times.
         """
-        if getattr(self, "_life_lookahead_config", None) is not None:
+        if getattr(self, "_life_scheduling_config", None) is not None:
             if self.nVisitsMax <= 0:
                 return False
 
@@ -492,7 +492,7 @@ class LIFESurveySimulation(SurveySimulation):
 
             visited = frozenset(np.flatnonzero(self.starVisits > 0))
 
-            config = self._life_lookahead_config
+            config = self._life_scheduling_config
 
             policy = config.get("policy")
 
@@ -788,76 +788,27 @@ class LIFESurveySimulation(SurveySimulation):
     def configure_life_chronological_policy(
         self,
         policy="lifesimft_greedy_window",
-        depth=1,
-        beam_width=8,
+        ayo_candidate_limit=8,
         random_seed=42,
         n_bins=400,
         objective="E",
-        slsqp_static_opt_times=False,
         recover_unused_time=False,
-        linearj_depth=2,
     ):
-        """Configure a chronological LIFE scheduling policy.
-
-        Greedy and randomized scheduling use fixed reference integration
-        times. LinearJ uses windowed aHGS allocation and fixed-exposure resequencing.
-        LinearJ-native uses independent physical reference integration times.
-        LinearJ-scaled calibrates a common multiplier for reference times.
-        Allocation-based policies
-        initialize exposure allocations and apply visibility
-        filtering.
-
-        SLSQP reoptimizes dynamically by default using fixed-reference
-        planning physics; set slsqp_static_opt_times=True for static mode.
-
-        LinearJ uses cumulative transition rewards over a configurable
-        number of hypothetical observations. The linearj_depth
-        parameter defaults to two, matching the two-transition
-        search of upstream EXOSIMS linearJScheduler_det_only.
-
-        LinearJ supports expected yield (E) and joint detection
-        probability (P). Future visibility is propagated through hypothetical transitions,
-        and every executed observation must satisfy native keepout constraints.
-
-        The depth parameter controls Lookahead only. The beam_width
-        parameter bounds both traversal searches.
-        """
+        """Configure MGG-W, AYO, SLSQP-W or LinearJ for objective E or P."""
         return scheduling.configure_life_chronological_policy(
             self,
             policy=policy,
-            depth=depth,
-            beam_width=beam_width,
+            ayo_candidate_limit=ayo_candidate_limit,
             random_seed=random_seed,
             n_bins=n_bins,
             objective=objective,
-            slsqp_static_opt_times=slsqp_static_opt_times,
             recover_unused_time=recover_unused_time,
-            linearj_depth=linearj_depth,
         )
 
-    def configure_life_lookahead(self, depth=1, beam_width=8):
-        """Configure chronological expected-yield scheduling.
-
-        Depth k counts the immediate observation and k-1 future observations.
-
-        Depth one uses immediate reward-rate ranking. Larger depths use
-        beam search. The simple Greedy reference is a separate policy.
-
-        Candidate integration times are derived from the independent
-        planning population. All targets may enter the schedule.
-
-        Currently supports single-block missions with missionPortion=1.
-        Pass depth=None to restore the reference scheduling policy.
-        """
-        if depth is None:
-            self._life_lookahead_config = None
-            return
-
-        if depth not in (1, 2, 3, 5):
-            raise ValueError("Lookahead depth must be 1, 2, 3 or 5.")
-
-        if not isinstance(beam_width, int) or beam_width < 1:
-            raise ValueError("beam_width must be a positive integer.")
+    def _initialize_life_planning(self, ayo_candidate_limit=8):
+        """Prepare shared planning matrices, visibility and exposure options."""
+        if not isinstance(ayo_candidate_limit, int) or ayo_candidate_limit < 1:
+            raise ValueError("ayo_candidate_limit must be a positive integer.")
 
         TL = self.TargetList
         TK = self.TimeKeeping
@@ -865,7 +816,7 @@ class LIFESurveySimulation(SurveySimulation):
 
         if TK.missionPortion != 1.0 or len(TK.OBendTimes) != 1:
             raise NotImplementedError(
-                "Lookahead requires one observing block and missionPortion=1."
+                "LIFE scheduling requires one observing block and missionPortion=1."
             )
 
         if self.OpticalSystem.haveOcculter:
@@ -1002,11 +953,10 @@ class LIFESurveySimulation(SurveySimulation):
 
             options.append((times, rewards, rates))
 
-        self._life_lookahead_config = {
-            "policy": "lookahead",
+        self._life_scheduling_config = {
+            "policy": None,
             "objective": "E",
-            "depth": depth,
-            "beam_width": beam_width,
+            "ayo_candidate_limit": ayo_candidate_limit,
             "mode": mode,
             "overhead": overhead,
             "multiplier": multiplier,
@@ -1018,7 +968,7 @@ class LIFESurveySimulation(SurveySimulation):
             "planning_matrices": planning_matrices,
         }
 
-    def _life_lookahead_actions(
+    def _life_candidate_actions(
         self,
         now,
         visited,
@@ -1028,7 +978,7 @@ class LIFESurveySimulation(SurveySimulation):
         options=None,
     ):
         """Return feasible target and exposure choices at a future epoch."""
-        config = self._life_lookahead_config
+        config = self._life_scheduling_config
 
         if expected_yield:
             covered = None
@@ -1139,14 +1089,14 @@ class LIFESurveySimulation(SurveySimulation):
 
     def _life_future_actions(self, now, visited, covered=None, *, expected_yield=False):
         """Find the next feasible epoch, including forced waiting."""
-        config = self._life_lookahead_config
+        config = self._life_scheduling_config
 
         if expected_yield:
             covered = None
         elif covered is None:
             covered = config.get("covered")
 
-        actions = self._life_lookahead_actions(
+        actions = self._life_candidate_actions(
             now,
             visited,
             covered=covered,
@@ -1182,7 +1132,7 @@ class LIFESurveySimulation(SurveySimulation):
             if epoch >= config["end"]:
                 break
 
-            actions = self._life_lookahead_actions(
+            actions = self._life_candidate_actions(
                 float(epoch),
                 visited,
                 covered=covered,
@@ -1194,21 +1144,21 @@ class LIFESurveySimulation(SurveySimulation):
 
         return None, []
 
-    def _life_lookahead_search(self, now, visited):
-        """Return the first action of a bounded lookahead search."""
-        return scheduling._life_lookahead_search(
+    def _select_life_action(self, now, visited):
+        """Select the next feasible scheduled observation."""
+        return scheduling._select_life_action(
             self,
             now,
             visited,
         )
 
-    def _next_life_lookahead_target(self, mode):
+    def _next_life_scheduled_target(self, mode):
         """Execute the first scheduling decision."""
-        config = self._life_lookahead_config
+        config = self._life_scheduling_config
         TK = self.TimeKeeping
 
         if mode is not config["mode"]:
-            raise ValueError("Lookahead observing mode changed.")
+            raise ValueError("LIFE scheduling observing mode changed.")
 
         if self.nVisitsMax <= 0:
             return {}, None, None, None
@@ -1217,7 +1167,7 @@ class LIFESurveySimulation(SurveySimulation):
 
         visited = frozenset(np.flatnonzero(self.starVisits > 0))
 
-        action = self._life_lookahead_search(
+        action = self._select_life_action(
             now,
             visited,
         )
@@ -1236,7 +1186,7 @@ class LIFESurveySimulation(SurveySimulation):
         )
 
         if intTime > max_time:
-            raise RuntimeError("Lookahead exceeded the native time constraint.")
+            raise RuntimeError("LIFE scheduling exceeded the native time constraint.")
 
         start = TK.currentTimeAbs + config["overhead"] * u.day
 
@@ -1260,7 +1210,7 @@ class LIFESurveySimulation(SurveySimulation):
         )
 
         if valid.size != 1:
-            raise RuntimeError("Lookahead failed the native keepout check.")
+            raise RuntimeError("LIFE scheduling failed the native keepout check.")
 
         if "covered" in config:
             config["covered"] |= config["coverage_thresholds"][sInd] <= exposure
@@ -1336,8 +1286,8 @@ class LIFESurveySimulation(SurveySimulation):
             Observations extending beyond the available keepout-map
             samples are conservatively rejected.
         """
-        if getattr(self, "_life_lookahead_config", None) is not None:
-            return self._next_life_lookahead_target(mode)
+        if getattr(self, "_life_scheduling_config", None) is not None:
+            return self._next_life_scheduled_target(mode)
 
         OS = self.OpticalSystem
         TL = self.TargetList

@@ -888,7 +888,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 dict(mode),
             )
 
-    def test_life_lookahead_mission_endpoint(self):
+    def test_life_planning_mission_endpoint(self):
         """Use the full mission budget without bypassing keepout."""
         survey, mode = self._make_life_scheduler()
 
@@ -937,9 +937,9 @@ class TestLIFESurveySimulation(unittest.TestCase):
             side_effect=lambda tl, sInd, mode: matrices[sInd]
         )
 
-        survey.configure_life_lookahead(depth=1)
+        survey._initialize_life_planning()
 
-        config = survey._life_lookahead_config
+        config = survey._life_scheduling_config
 
         self.assertAlmostEqual(config["end"] * 24.0, 50.0)
 
@@ -950,7 +950,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             atol=1e-7,
         )
 
-        actions = survey._life_lookahead_actions(
+        actions = survey._life_candidate_actions(
             0.0,
             frozenset(),
         )
@@ -959,11 +959,11 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         self.assertTrue(survey.Observatory.has_earth_pos_interp)
 
-        survey.configure_life_lookahead(depth=1)
+        survey._initialize_life_planning()
 
         survey.Observatory.keepout.assert_called_once()
 
-    def test_full_life_chronological_lookahead(self):
+    def test_full_life_chronological_scheduling(self):
         """Exercise chronological scheduling with native LIFE modules."""
         specs = make_full_life_mission_specs(self)
 
@@ -980,18 +980,18 @@ class TestLIFESurveySimulation(unittest.TestCase):
         )
 
         configurations = (
-            ("ayo", 1, "E"),
-            ("ayo", 1, "P"),
-            ("linearj", 2, "E"),
-            ("linearj", 2, "P"),
-            ("lifesimft_greedy_window", 1, "E"),
-            ("lifesimft_greedy_window", 1, "P"),
-            ("slsqp_window", 1, "E"),
-            ("slsqp_window", 1, "P"),
+            ("ayo", "E"),
+            ("ayo", "P"),
+            ("linearj", "E"),
+            ("linearj", "P"),
+            ("lifesimft_greedy_window", "E"),
+            ("lifesimft_greedy_window", "P"),
+            ("slsqp_window", "E"),
+            ("slsqp_window", "P"),
         )
 
-        for policy, depth, objective in configurations:
-            with self.subTest(policy=policy, depth=depth, objective=objective):
+        for policy, objective in configurations:
+            with self.subTest(policy=policy, objective=objective):
                 survey = LIFESurveySimulation(**deepcopy(specs))
 
                 tl = survey.TargetList
@@ -1019,21 +1019,19 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 survey.configure_life_chronological_policy(
                     policy=policy,
-                    depth=depth,
-                    beam_width=8,
+                    ayo_candidate_limit=8,
                     random_seed=42,
                     n_bins=400,
                     objective=objective,
-                    linearj_depth=depth if policy in ("linearj") else 2,
                 )
 
                 self.assertEqual(
-                    survey._life_lookahead_config["objective"],
+                    survey._life_scheduling_config["objective"],
                     objective,
                 )
 
                 self.assertEqual(
-                    len(survey._life_lookahead_config["options"]),
+                    len(survey._life_scheduling_config["options"]),
                     survey.TargetList.nStars,
                 )
 
@@ -1044,12 +1042,12 @@ class TestLIFESurveySimulation(unittest.TestCase):
                     "slsqp_window",
                     "linearj",
                 ):
-                    visits = survey._life_lookahead_config["windowed_visits"]
+                    visits = survey._life_scheduling_config["windowed_visits"]
 
                     self.assertEqual(len(survey.DRM), len(visits))
 
                     if policy == "linearj":
-                        reference = survey._life_lookahead_config[
+                        reference = survey._life_scheduling_config[
                             "linearj_reference_times"
                         ]
                         for visit in visits:
@@ -1205,13 +1203,13 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 objective="P",
             )
 
-        config = survey._life_lookahead_config
+        config = survey._life_scheduling_config
 
         config["covered"][:] = [True, False]
 
         # Star 1 is immediately available but adds no P.
         # Star 2 becomes available later and improves P.
-        self.assertIsNone(survey._life_lookahead_search(1.0, frozenset({0})))
+        self.assertIsNone(survey._select_life_action(1.0, frozenset({0})))
 
         epoch, actions, recovered = static_probability_actions(
             survey, 1.0, frozenset({0})
@@ -1231,7 +1229,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
         # must be observed for expected yield.
         config["covered"][:] = True
 
-        action = survey._life_lookahead_search(3.5, frozenset({0, 2}))
+        action = survey._select_life_action(3.5, frozenset({0, 2}))
 
         self.assertIsNotNone(action)
         self.assertEqual(action[0], 1)
@@ -1244,7 +1242,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
             allocation,
         )
 
-        self.assertIsNone(survey._life_lookahead_search(4.25, frozenset({0, 1, 2})))
+        self.assertIsNone(survey._select_life_action(4.25, frozenset({0, 1, 2})))
 
     def test_life_chronological_recovery(self):
         """Recover productive unvisited targets after allocation failure."""
@@ -1302,7 +1300,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 objective="P",
             )
 
-            self.assertIsNone(survey._life_lookahead_search(0.0, frozenset()))
+            self.assertIsNone(survey._select_life_action(0.0, frozenset()))
 
             survey.configure_life_chronological_policy(
                 policy="ayo",
@@ -1310,10 +1308,10 @@ class TestLIFESurveySimulation(unittest.TestCase):
                 recover_unused_time=True,
             )
 
-        config = survey._life_lookahead_config
+        config = survey._life_scheduling_config
 
         # Recover an unallocated target.
-        action = survey._life_lookahead_search(0.0, frozenset())
+        action = survey._select_life_action(0.0, frozenset())
 
         self.assertIsNotNone(action)
         self.assertEqual(action[0], 1)

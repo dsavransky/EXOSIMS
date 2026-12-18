@@ -12,179 +12,112 @@ from EXOSIMS.util.LIFEScheduling import (
     exact_joint_probability,
     mission_reward,
     smooth_joint_probability,
-    select_linearj,
-    select_linearj_native,
-    select_linearj_scaled,
-    select_linearj_revisit,
-    accumulate_revisit_snr,
-    next_windowed_visit,
+    linearj_joint_probability_choice,
+    allocate_linearj_flexible,
     pack_window_order,
 )
 
 
-class TestLinearJRevisitPilot(unittest.TestCase):
-    def test_visit_cap_and_delay(self):
-        ref=np.array([1., 1.])
-        windows=[np.array([[0., 10.]])]*2
-        matrices=[np.ones((2, 1))]*2
-        visits=select_linearj_revisit(ref,windows,matrices,10.,0.,1.,2.,
-                                      max_visits=2,revisit_wait=2.)
-        self.assertEqual(len(visits),4)
-        self.assertEqual([v.star for v in visits],[0,1,0,1])
-        for i in (0,1):
-            a,b=[v for v in visits if v.star==i]
-            self.assertGreaterEqual(b.departure,a.end+2.)
-        cfg=dict(policy="linearj_native_revisit",windowed_visits=visits)
-        self.assertEqual(next_windowed_visit(cfg,{0,1},2),visits[2])
-        self.assertIsNone(next_windowed_visit(cfg,{0,1},4))
+class TestLinearJJointProbability(unittest.TestCase):
 
-    def test_long_delay_matches_native(self):
-        ref=np.array([1.,2.,1.])
-        windows=[np.array([[0.,5.]])]*3
-        matrices=[np.ones((2,1))]*3
-        for o in ("E","P"):
-            native=select_linearj_native(ref,windows,matrices,5.,0.,1.,3.,o)
-            revisit=select_linearj_revisit(ref,windows,matrices,5.,0.,1.,3.,o,
-                                            max_visits=5,revisit_wait=91.25)
-            self.assertEqual(native,revisit)
+    def test_previously_covered_universes(self):
+        candidates = np.array([1, 2])
 
-    def test_unique_and_cumulative_accounting(self):
-        i,c,t=set(),set(),{}
-        self.assertEqual(accumulate_revisit_snr([1,2],[4.,6.],5.,i,c,t),(1,1,1))
-        self.assertEqual(accumulate_revisit_snr([1,2],[4.,6.],5.,i,c,t),(0,1,1))
-        self.assertEqual(i,{2})
-        self.assertEqual(c,{1,2})
-        self.assertAlmostEqual(t[1],np.sqrt(32.))
-        self.assertEqual(accumulate_revisit_snr([1],[6.],5.,i,c,t),(1,0,1))
+        masks = np.array([
+            [1, 1, 1, 1, 0, 0],
+            [0, 0, 0, 0, 1, 1],
+        ], dtype=bool)
+
+        covered = np.array(
+            [1, 1, 1, 0, 0, 0], dtype=bool
+        )
+
+        selected = linearj_joint_probability_choice(
+            candidates,
+            masks,
+            covered,
+            False,
+            np.random.default_rng(42),
+        )
+
+        self.assertEqual(selected, 2)
+
+    def test_two_step_joint_probability(self):
+        candidates = np.array([0, 1, 2])
+
+        masks = np.array([
+            [1, 1, 1, 1, 0, 0],
+            [1, 1, 0, 0, 1, 0],
+            [0, 0, 1, 1, 0, 1],
+        ], dtype=bool)
+
+        selected = linearj_joint_probability_choice(
+            candidates,
+            masks,
+            np.zeros(6, dtype=bool),
+            False,
+            np.random.default_rng(42),
+        )
+
+        self.assertIn(selected, [1, 2])
 
 
-class TestLIFELinearJ(unittest.TestCase):
-    """Verify fixed-exposure sequencing preserves feasibility and allocation."""
+class TestLinearJFlexible(unittest.TestCase):
 
-    def test_preserves_allocation(self):
-        allocation = np.array([1.0, 1.0, 1.0])
-        windows = [np.array([[0.0, 3.0]])] * 3
-        matrices = [np.array([[1.0], [np.inf]]), np.ones((2, 1)), np.ones((2, 1))]
-        visits = pack_window_order(allocation, [0, 1, 2], windows, 3.0, 0.0, 1.0)
-        result = select_linearj(allocation, visits, windows, matrices, 3.0, 0.0, 1.0)
-        self.assertEqual([v.star for v in result], [1, 2, 0])
-        self.assertEqual(sum(v.exposure for v in result), 3.0)
-        self.assertEqual(result[-1].end, 3.0)
+    def test_mission_probability(self):
+        reference = np.ones(3)
 
-    def test_urgent_window(self):
-        allocation = np.ones(2)
-        windows = [np.array([[0.0, 1.0]]), np.array([[0.0, 2.0]])]
-        matrices = [np.array([[1.0], [np.inf]]), np.ones((2, 1))]
-        visits = pack_window_order(allocation, [0, 1], windows, 2.0, 0.0, 1.0)
-        result = select_linearj(allocation, visits, windows, matrices, 2.0, 0.0, 1.0)
-        self.assertEqual(result, visits)
-
-    def test_probability_union(self):
-        allocation = np.ones(3)
-        windows = [np.array([[0.0, 3.0]])] * 3
-        matrices = [
-            np.array([[1.0], [1.0], [np.inf], [np.inf]]),
-            np.array([[1.0], [1.0], [np.inf], [np.inf]]),
-            np.array([[np.inf], [np.inf], [1.0], [1.0]]),
+        windows = [
+            np.array([[0.0, 1.0]]),
+            np.array([[1.0, 2.0]]),
+            np.array([[1.0, 2.0]]),
         ]
-        visits = pack_window_order(allocation, [0, 1, 2], windows, 3.0, 0.0, 1.0)
-        result = select_linearj(
-            allocation, visits, windows, matrices, 3.0, 0.0, 1.0, "P"
-        )
-        self.assertEqual([v.star for v in result], [0, 2, 1])
 
-
-class TestLIFELinearJNative(unittest.TestCase):
-    """Independent reference times need not fit the budget together."""
-
-    def test_candidates_not_global_allocation(self):
-        t = np.array([1.0, 1.0, 1.0])
-        windows = [np.array([[0., 2.]])] * 3
-        matrices = [np.array([[1.], [np.inf]]), np.ones((2, 1)), np.ones((2, 1))]
-        visits = select_linearj_native(t, windows, matrices, 2., 0., 1., 2.)
-        self.assertEqual([v.star for v in visits], [1, 2])
-        self.assertEqual([v.exposure for v in visits], [1., 1.])
-        self.assertEqual(visits[-1].end, 2.)
-
-    def test_probability_union_and_saturation(self):
-        t = np.ones(3)
-        windows = [np.array([[0., 3.]])] * 3
         matrices = [
-            np.array([[1.], [1.], [np.inf], [np.inf]]),
-            np.array([[1.], [1.], [np.inf], [np.inf]]),
-            np.array([[np.inf], [np.inf], [1.], [1.]]),
+            np.array([[1], [1], [1], [np.inf], [np.inf], [np.inf]]),
+            np.array([[1], [1], [1], [1], [np.inf], [np.inf]]),
+            np.array([[np.inf], [np.inf], [np.inf], [np.inf], [1], [1]]),
         ]
-        visits = select_linearj_native(t, windows, matrices, 3., 0., 1., 3., "P")
-        self.assertEqual([v.star for v in visits], [0, 2, 1])
 
-    def test_wait_and_cutoff(self):
-        t = np.array([1., 4., np.nan, .5])
-        windows = [np.array([[2., 5.]])] * 4
-        matrices = [np.ones((2, 1)), np.ones((2, 1)),
-                    np.ones((2, 1)), np.full((2, 1), np.inf)]
-        visits = select_linearj_native(t, windows, matrices, 5., .25, 1.5, 2.)
-        self.assertEqual(len(visits), 1)
-        self.assertEqual(visits[0].star, 0)
-        self.assertEqual(visits[0].departure, 1.75)
-        self.assertEqual(visits[0].end, 3.5)
-
-    def test_two_step_changes_second_choice(self):
-        t = np.ones(4)
-        windows = [np.array([[0., 3.]]), np.array([[0., 3.]]),
-                   np.array([[0., 2.]]), np.array([[0., 3.]])]
-        matrices = [np.ones((4, 2)), np.ones((4, 1)),
-                    np.array([[1.], [1.], [1.], [np.inf]]),
-                    np.full((4, 1), np.inf)]
-        one = select_linearj_native(t, windows, matrices, 3., 0., 1., 1., depth=1)
-        two = select_linearj_native(t, windows, matrices, 3., 0., 1., 1., depth=2)
-        self.assertEqual([v.star for v in one], [0, 1])
-        self.assertEqual([v.star for v in two], [0, 2, 1])
-
-    def test_no_reference_times_fit(self):
-        visits = select_linearj_native([np.nan, 10.], [np.array([[0., 2.]])]*2,
-                                        [np.ones((2,1))]*2, 2., 0., 1., 2.)
-        self.assertEqual(visits, ())
-
-
-class TestLIFELinearJScaled(unittest.TestCase):
-    def test_single_scale_improves_science_time(self):
-        refs = np.array([1., 2., 1.])
-        windows = [np.array([[0., 12.]])] * 3
-        matrices = [np.ones((3, 1))] * 3
-        alpha, visits, trials = select_linearj_scaled(
-            refs, windows, matrices, 12., .1, 1., 12.
+        _, visits, records, allocation = allocate_linearj_flexible(
+            reference, windows, matrices,
+            2.0, 0.0, 1.0, 1.0, "P",
         )
-        self.assertGreater(sum(v.exposure for v in visits), 4.)
-        for v in visits:
-            self.assertEqual(v.exposure, alpha * refs[v.star])
-        self.assertLessEqual(visits[-1].end, 12.)
-        self.assertEqual(sum(t["selected"] for t in trials), 1)
-        self.assertTrue(any(t["alpha"] == 1. for t in trials))
-        self.assertEqual(len({v.star for v in visits}), len(visits))
 
-    def test_visibility_nonmonotone_and_deterministic(self):
-        refs = np.array([1., 2., np.nan])
-        windows = [np.array([[0., 2.], [4., 6.]]),
-                   np.array([[0., 6.]]), np.array([[0., 6.]])]
-        matrices = [np.ones((4, 1))] * 3
-        a = select_linearj_scaled(refs, windows, matrices, 6., .2, 1., 4., "P")
-        b = select_linearj_scaled(refs, windows, matrices, 6., .2, 1., 4., "P")
-        self.assertEqual(a, b)
-        scale, visits, trials = a
-        for v in visits:
-            self.assertEqual(v.exposure, scale * refs[v.star])
-            self.assertTrue(any(start <= v.start and v.end <= end
-                                for start, end in windows[v.star]))
-        self.assertGreaterEqual(sum(v.exposure for v in visits),
-                                next(t["science_days"] for t in trials if t["alpha"]==1.))
+        self.assertEqual([v.star for v in visits], [0, 2])
 
-    def test_no_budget_for_observation(self):
-        alpha, visits, trials = select_linearj_scaled(
-            [1.], [np.array([[0., .5]])], [np.ones((2, 1))], .5, 1., 1., 2.
+        self.assertAlmostEqual(
+            records[-1]["mission_probability"], 5.0 / 6.0
         )
-        self.assertEqual(alpha, 1.)
-        self.assertEqual(visits, ())
-        self.assertTrue(trials[0]["selected"])
+
+        self.assertAlmostEqual(allocation.sum(), 2.0)
+
+    def test_expected_yield(self):
+        reference = np.ones(3)
+
+        windows = [
+            np.array([[0.0, 1.0]]),
+            np.array([[1.0, 2.0]]),
+            np.array([[1.0, 2.0]]),
+        ]
+
+        matrices = [
+            np.array([[1], [1], [1], [np.inf], [np.inf], [np.inf]]),
+            np.array([[1], [1], [1], [1], [np.inf], [np.inf]]),
+            np.array([[np.inf], [np.inf], [np.inf], [np.inf], [1], [1]]),
+        ]
+
+        _, visits, records, allocation = allocate_linearj_flexible(
+            reference, windows, matrices,
+            2.0, 0.0, 1.0, 1.0, "E",
+        )
+
+        self.assertEqual([v.star for v in visits], [0, 1])
+
+        self.assertAlmostEqual(
+            sum(r["expected_yield"] for r in records),
+            7.0 / 6.0,
+        )
 
 
 class TestLIFEScheduling(unittest.TestCase):

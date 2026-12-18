@@ -416,11 +416,6 @@ def windows_from_keepout(grid, visible, margin=2e-9):
 
 WINDOWED_POLICIES = (
     "linearj",
-    "linearj_native",
-    "linearj_scaled",
-    "linearj_native_revisit",
-    "linearj_scaled_revisit",
-    "linearj_exosims",
     "lifesimft_greedy_window",
     "ayo_window",
     "slsqp_window",
@@ -2362,494 +2357,316 @@ def select_random_reference(actions, config):
 # ============================================================
 
 
-def select_linearj(
-    allocation,
-    visits,
+def linearj_joint_probability_choice(
+    candidates, masks, covered, first_visit, rng
+):
+    """Select a LinearJ target using joint mission probability."""
+    candidates = np.asarray(candidates, dtype=int)
+    masks = np.asarray(masks, dtype=bool)
+    covered = np.asarray(covered, dtype=bool)
+
+    if (
+        candidates.size == 0
+        or covered.ndim != 1
+        or covered.size == 0
+        or masks.shape != (candidates.size, covered.size)
+    ):
+        raise ValueError("Invalid LinearJ probability inputs.")
+
+    uncovered = masks & ~covered[None, :]
+    gains = uncovered.sum(axis=1)
+
+    if first_visit or candidates.size == 1:
+        best = candidates[gains == gains.max()]
+        return int(rng.choice(best))
+
+    packed = [
+        int.from_bytes(row.tobytes(), "little")
+        for row in np.packbits(uncovered, axis=1)
+    ]
+
+    best_index = max(
+        range(len(candidates)),
+        key=lambda i: (
+            max(
+                (packed[i] | packed[j]).bit_count()
+                for j in range(len(candidates))
+                if i != j
+            ),
+            int(gains[i]),
+        ),
+    )
+
+    return int(candidates[best_index])
+
+
+def allocate_linearj_flexible(
+    reference,
     windows,
     matrices,
     budget,
     overhead,
     multiplier,
+    cutoff,
     objective="E",
-    depth=2,
-    beam_width=8,
+    seed=42,
 ):
-    """Resequence fixed exposures without sacrificing their feasible witness.
+    """Allocate independent LinearJ reference exposures.
 
-    Use bounded cumulative-reward traversal over target permutations, not
-    exposure choices. Each candidate prefix must admit the entire remaining
-    witness order. The original feasible order is always a fallback.
+    Retain the R037 flexible-window allocation principle.
+    E uses expected planet counts. P uses joint mission-wide
+    coverage of aligned planning universes. No revisits.
     """
-    if objective not in ("E", "P"):
-        raise ValueError("Invalid LinearJ objective.")
-    if isinstance(depth, bool) or not isinstance(depth, (int, np.integer)) or depth < 1:
-        raise ValueError("Invalid LinearJ depth.")
-    if beam_width < 1:
-        raise ValueError("Invalid LinearJ beam width.")
-    order = tuple(v.star for v in visits)
-    if not order:
-        return ()
-    rewards = {
-        i: float(np.count_nonzero(matrices[i] <= allocation[i]) / matrices[i].shape[0])
-        for i in order
-    }
-    masks = {i: np.any(matrices[i] <= allocation[i], axis=1) for i in order}
-    covered = np.zeros(matrices[order[0]].shape[0], dtype=bool)
-    result = []
-    now = 0.0
 
-    def pack(remaining, epoch):
-        return pack_window_order(
-            allocation, remaining, windows, budget, overhead, multiplier, now=epoch
-        )
+    reference = np.asarray(reference, dtype=float)
+    n = len(reference)
 
-    while order:
-        # State: prefix, remaining witness, end, cumulative P/E, coverage.
-        beam = [((), order, now, 0.0, 0.0, covered)]
-        for _ in range(min(depth, len(order))):
-            expanded = []
-            for prefix, remaining, epoch, pg, eg, cov in beam:
-                ranked = sorted(
-                    remaining,
-                    key=lambda i: (
-                        -float(np.mean(masks[i] & ~cov)) if objective == "P" else 0.0,
-                        -rewards[i],
-                        i,
-                    ),
-                )
-                # Include witness head even if outside the bounded candidate set.
-                candidates = list(dict.fromkeys(ranked[:beam_width] + [remaining[0]]))
-                for i in candidates:
-                    tail = tuple(j for j in remaining if j != i)
-                    witness = pack((i,) + tail, epoch)
-                    if witness is None:
-                        continue
-                    v = witness[0]
-                    expanded.append(
-                        (
-                            prefix + (v,),
-                            tail,
-                            v.end,
-                            pg + float(np.mean(masks[i] & ~cov)),
-                            eg + rewards[i],
-                            cov | masks[i],
-                        )
-                    )
-            if not expanded:
-                raise RuntimeError("LinearJ lost its feasible witness.")
-            expanded.sort(
-                key=lambda x: (
-                    -x[3] if objective == "P" else 0.0,
-                    -x[4],
-                    (
-                        -float(np.mean(masks[x[0][0].star] & ~covered))
-                        if objective == "P"
-                        else 0.0
-                    ),
-                    -rewards[x[0][0].star],
-                    x[2],
-                    tuple(v.star for v in x[0]),
-                )
+    if (
+        n == 0
+        or len(windows) != n
+        or len(matrices) != n
+        or objective not in ("E", "P")
+        or budget <= 0
+        or overhead < 0
+        or multiplier < 1
+        or cutoff <= 0
+    ):
+        raise ValueError("Invalid flexible LinearJ inputs.")
+
+    ws = [
+        np.asarray(w, dtype=float).reshape(-1, 2)
+        for w in windows
+    ]
+
+    n_universes = np.asarray(matrices[0]).shape[0]
+
+    if n_universes == 0:
+        raise ValueError("Empty planning population.")
+
+    # Sorted thresholds for efficient expected-count evaluation.
+    thresholds = []
+
+    # Preserve universe identities for mission-wide probability.
+    first_thresholds = []
+
+    for matrix in matrices:
+        m = np.asarray(matrix, dtype=float)
+
+        if m.ndim != 2 or m.shape[0] != n_universes:
+            raise ValueError("Planning universes are not aligned.")
+
+        valid = np.isfinite(m) & (m > 0)
+
+        thresholds.append(np.sort(m[valid]))
+
+        first_thresholds.append(
+            np.min(
+                np.where(valid, m, np.inf),
+                axis=1,
+                initial=np.inf,
             )
-            beam = expanded[:beam_width]
-        v = beam[0][0][0]
-        result.append(v)
-        order = tuple(i for i in order if i != v.star)
-        now = v.end
-        covered |= masks[v.star]
-    return tuple(result)
+        )
 
+    covered = np.zeros(n_universes, dtype=bool)
+    counts = np.zeros(n, dtype=int)
+    allocation = np.zeros(n, dtype=float)
 
-def select_linearj_native(
-    reference_times, windows, matrices, budget, overhead, multiplier,
-    cutoff, objective="E", depth=2, beam_width=8,
-):
-    """Select single visits with independent, fixed physical reference times.
+    rng = np.random.default_rng(seed)
 
-    Unlike select_linearj, no aHGS allocation or complete feasible witness is
-    passed in. Candidate reference exposures need not fit the budget together.
-    The first target maximizes the objective. Later choices use bounded
-    cumulative-reward traversal and commit only the first visit. When there
-    is no feasible immediate candidate, wait for the earliest feasible window.
-    P scores exact newly covered planning universes, with E as a tie-breaker.
-    All inputs are fixed-reference planning data, never held-out detections.
-    """
-    t = np.asarray(reference_times, dtype=float)
-    if objective not in ("E", "P"):
-        raise ValueError("Invalid LinearJ-native objective.")
-    if (isinstance(depth, bool) or not isinstance(depth, (int, np.integer))
-            or depth < 1 or beam_width < 1):
-        raise ValueError("Invalid LinearJ-native traversal.")
-    if t.ndim != 1 or len(t) != len(windows) or len(t) != len(matrices):
-        raise ValueError("Inconsistent LinearJ-native candidate arrays.")
-    if not len(t):
-        return ()
-    n = matrices[0].shape[0]
-    if n <= 0 or any(m.ndim != 2 or m.shape[0] != n for m in matrices):
-        raise ValueError("Unaligned planning populations.")
-    if (not all(np.isfinite(x) for x in (budget, overhead, multiplier, cutoff))
-            or budget < 0 or overhead < 0 or multiplier < 1 or cutoff < 0):
-        raise ValueError("Invalid LinearJ-native mission resources.")
-
-    eligible = np.flatnonzero(
-        np.isfinite(t) & (t > 0) & (t <= cutoff)
-        & (overhead + multiplier * t <= budget)
+    eligible = (
+        np.isfinite(reference)
+        & (reference > 0)
+        & (reference <= cutoff)
     )
-    masks = {}
-    rewards = {}
-    feasible_windows = {}
-    for i in eligible:
-        i = int(i)
-        # Only finite positive physical detection thresholds count.
-        m = np.asarray(matrices[i])
-        detected = np.isfinite(m) & (m > 0) & (m <= t[i])
-        reward = float(np.count_nonzero(detected) / n)
-        if reward <= 0:
-            continue
-        w = np.asarray(windows[i], dtype=float).reshape(-1, 2)
-        valid = (np.maximum(w[:, 0], overhead) + multiplier * t[i]
-                 <= np.minimum(w[:, 1], budget))
-        if not np.any(valid):
-            continue
-        feasible_windows[i] = w[valid]
-        rewards[i] = reward
-        masks[i] = np.any(detected, axis=1)
 
-    def candidates(epoch, remaining, covered):
-        # Rank currently feasible actions (or earliest feasible delayed actions)
-        # by marginal P, E and deterministic tie-breaks, not by gain/time.
-        ready = []
-        future = []
-        for i in remaining:
-            w = feasible_windows[i]
-            starts = np.maximum(epoch + overhead, w[:, 0])
-            ends = starts + multiplier * t[i]
-            good = np.flatnonzero(ends <= np.minimum(w[:, 1], budget))
-            if not good.size:
-                continue
-            j = good[0]
-            v = Visit(i, float(starts[j] - overhead), float(starts[j]),
-                      float(ends[j]), float(t[i]))
-            if v.departure <= epoch + 1e-10:
-                ready.append(v)
+    now, old = 0.0, None
+    results, records = [], []
+
+    while np.any(eligible & (counts == 0)):
+
+        pool = {}
+
+        for i in np.flatnonzero(eligible & (counts == 0)):
+            ref = float(reference[i])
+
+            for lo, hi in ws[i]:
+                start = max(now + overhead, float(lo))
+                limit = min(float(hi), budget)
+
+                if start + multiplier * ref <= limit:
+                    pool[int(i)] = (start, limit)
+                    break
+
+        if not pool:
+            break
+
+        departure = min(
+            start - overhead for start, _ in pool.values()
+        )
+
+        pool_ids = np.array(list(pool), dtype=int)
+
+        reference_charge = (
+            overhead * len(pool_ids)
+            + multiplier * float(reference[pool_ids].sum())
+        )
+
+        share = max(
+            0.0,
+            (budget - departure - reference_charge)
+            / (multiplier * len(pool_ids)),
+        )
+
+        actions = {}
+        reward = np.zeros(n, dtype=float)
+
+        for i, (start, limit) in pool.items():
+            ref = float(reference[i])
+
+            cap = min(cutoff, (limit - start) / multiplier)
+            cap = max(ref, cap)
+
+            t = min(ref + share, cap)
+            end = start + multiplier * t
+
+            if end > limit:
+                t = max(ref, float(np.nextafter(t, 0.0)))
+                end = start + multiplier * t
+
+            if end > limit:
+                t = ref
+                end = start + multiplier * t
+
+            assert t >= ref and t <= cutoff and end <= limit
+
+            actions[i] = Visit(
+                i,
+                float(start - overhead),
+                float(start),
+                float(end),
+                float(t),
+            )
+
+            reward[i] = (
+                np.searchsorted(thresholds[i], t, side="right")
+                / n_universes
+            )
+
+        denom = max(float(reward.max()), 1.0)
+
+        candidates = np.array(
+            [
+                i for i, visit in actions.items()
+                if visit.departure <= departure + 1e-10
+            ],
+            dtype=int,
+        )
+
+        if objective == "P":
+
+            masks = np.array([
+                first_thresholds[i] <= actions[i].exposure
+                for i in candidates
+            ])
+
+            if np.any(masks & ~covered[None, :]):
+                star = linearj_joint_probability_choice(
+                    candidates,
+                    masks,
+                    covered,
+                    old is None,
+                    rng,
+                )
             else:
-                future.append(v)
-        if not ready and future:
-            earliest = min(v.departure for v in future)
-            ready = [v for v in future if v.departure <= earliest + 1e-10]
-        ranked = []
-        for v in ready:
-            pg = (float(np.count_nonzero(masks[v.star] & ~covered) / n)
-                  if objective == "P" else 0.0)
-            ranked.append((v, pg, rewards[v.star]))
-        ranked.sort(key=lambda a: (-a[1], -a[2], a[0].end, a[0].star))
-        return ranked[:beam_width]
+                # Expected-yield fallback when no additional
+                # probability gain is currently possible.
+                star = _linearj_reference_cost_choice(
+                    candidates, old, counts,
+                    reward / denom, departure, budget, rng,
+                )
 
-    remaining = frozenset(rewards)
-    now = 0.0
-    covered = np.zeros(n, dtype=bool)
-    result = []
-    while remaining:
-        actions = candidates(now, remaining, covered)
-        if not actions:
-            break
-        if not result or depth == 1:
-            # Original LinearJ chooses maximum completeness on the first visit.
-            choice = actions[0][0]
         else:
-            # prefix, remaining, end, cumulative P, cumulative E, coverage
-            beam = [((), remaining, now, 0.0, 0.0, covered)]
-            terminal = []
+            star = _linearj_reference_cost_choice(
+                candidates, old, counts,
+                reward / denom, departure, budget, rng,
+            )
 
-            def rank(state):
-                prefix, _, end, pg, eg, _ = state
-                first = prefix[0]
-                first_p = (float(np.count_nonzero(masks[first.star] & ~covered) / n)
-                           if objective == "P" else 0.0)
-                return (-pg, -eg, -first_p, -rewards[first.star], end,
-                        tuple(v.star for v in prefix))
+        visit = actions[star]
 
-            for _ in range(depth):
-                expanded = []
-                for prefix, left, epoch, pg, eg, cov in beam:
-                    next_actions = (actions if not prefix
-                                    else candidates(epoch, left, cov))
-                    if not next_actions and prefix:
-                        terminal.append((prefix, left, epoch, pg, eg, cov))
-                    for v, dp, de in next_actions:
-                        expanded.append((prefix + (v,), left - {v.star}, v.end,
-                                         pg + dp, eg + de, cov | masks[v.star]))
-                if not expanded:
-                    beam = []
-                    break
-                beam = sorted(expanded, key=rank)[:beam_width]
-            choice = min(beam + terminal, key=rank)[0][0]
-        result.append(choice)
-        remaining = remaining - {choice.star}
-        now = choice.end
-        covered |= masks[choice.star]
-    return tuple(result)
+        assert counts[star] == 0
+        assert visit.departure >= now - 1e-8
+        assert visit.end <= budget
 
+        hit = first_thresholds[star] <= visit.exposure
 
-def select_linearj_revisit(
-    reference_times, windows, matrices, budget, overhead, multiplier,
-    cutoff, objective="E", depth=2, beam_width=8,
-    max_visits=5, revisit_wait=91.25,
-):
-    """Experimental repeated fixed-exposure traversal.
+        marginal_p = float(np.mean(hit & ~covered))
 
-    First-visit reference rewards are reused as scheduling proxies, not
-    epoch-dependent revisit completeness. P keeps a conservative static
-    coverage union; E ranks visit opportunities, not predicted unique yield.
-    A strict fixed cooldown and visit cap are enforced. This is a
-    LIFE-specific approximation, not a literal upstream revisit policy.
-    """
-    if (isinstance(max_visits, bool) or not isinstance(max_visits, (int, np.integer))
-            or max_visits < 1 or not np.isfinite(revisit_wait) or revisit_wait < 0):
-        raise ValueError("Invalid revisit limit or delay.")
-    t = np.asarray(reference_times, dtype=float)
-    if objective not in ("E", "P"):
-        raise ValueError("Invalid LinearJ-native objective.")
-    if (isinstance(depth, bool) or not isinstance(depth, (int, np.integer))
-            or depth < 1 or beam_width < 1):
-        raise ValueError("Invalid LinearJ-native traversal.")
-    if t.ndim != 1 or len(t) != len(windows) or len(t) != len(matrices):
-        raise ValueError("Inconsistent LinearJ-native candidate arrays.")
-    if not len(t):
-        return ()
-    n = matrices[0].shape[0]
-    if n <= 0 or any(m.ndim != 2 or m.shape[0] != n for m in matrices):
-        raise ValueError("Unaligned planning populations.")
-    if (not all(np.isfinite(x) for x in (budget, overhead, multiplier, cutoff))
-            or budget < 0 or overhead < 0 or multiplier < 1 or cutoff < 0):
-        raise ValueError("Invalid LinearJ-native mission resources.")
+        covered |= hit
 
-    eligible = np.flatnonzero(
-        np.isfinite(t) & (t > 0) & (t <= cutoff)
-        & (overhead + multiplier * t <= budget)
+        counts[star] = 1
+        allocation[star] = visit.exposure
+
+        results.append(visit)
+
+        records.append({
+            "star_index": star,
+            "departure_day": visit.departure,
+            "start_day": visit.start,
+            "end_day": visit.end,
+            "allocated_days": visit.exposure,
+            "reference_days": float(reference[star]),
+            "expected_yield": float(reward[star]),
+            "marginal_probability": marginal_p,
+            "mission_probability": float(np.mean(covered)),
+        })
+
+        now, old = visit.end, star
+
+    charged = sum(
+        overhead + multiplier * v.exposure for v in results
     )
-    masks = {}
-    rewards = {}
-    feasible_windows = {}
-    for i in eligible:
-        i = int(i)
-        # Only finite positive physical detection thresholds count.
-        m = np.asarray(matrices[i])
-        detected = np.isfinite(m) & (m > 0) & (m <= t[i])
-        reward = float(np.count_nonzero(detected) / n)
-        if reward <= 0:
-            continue
-        w = np.asarray(windows[i], dtype=float).reshape(-1, 2)
-        valid = (np.maximum(w[:, 0], overhead) + multiplier * t[i]
-                 <= np.minimum(w[:, 1], budget))
-        if not np.any(valid):
-            continue
-        feasible_windows[i] = w[valid]
-        rewards[i] = reward
-        masks[i] = np.any(detected, axis=1)
 
-    def candidates(epoch, counts, ready_after, covered):
-        ready, future = [], []
-        for i in rewards:
-            if counts[i] >= max_visits:
-                continue
-            w = feasible_windows[i]
-            depart = max(epoch, ready_after[i])
-            starts = np.maximum(depart + overhead, w[:, 0])
-            ends = starts + multiplier * t[i]
-            good = np.flatnonzero(ends <= np.minimum(w[:, 1], budget))
-            if not good.size:
-                continue
-            j = good[0]
-            v = Visit(i, float(starts[j]-overhead), float(starts[j]),
-                      float(ends[j]), float(t[i]))
-            (ready if v.departure <= epoch + 1e-10 else future).append(v)
-        if not ready and future:
-            earliest = min(v.departure for v in future)
-            ready = [v for v in future if v.departure <= earliest + 1e-10]
-        if not ready:
-            return []
-        # Prefer least-visited targets among feasible actions. Unlike upstream,
-        # the strict cooldown applies also when all targets have been visited.
-        least = min(counts[v.star] for v in ready)
-        ranked = []
-        for v in ready:
-            if counts[v.star] != least:
-                continue
-            pg = (float(np.count_nonzero(masks[v.star] & ~covered) / n)
-                  if objective == "P" else 0.)
-            ranked.append((v, pg, rewards[v.star]))
-        ranked.sort(key=lambda a:(-a[1],-a[2],a[0].end,a[0].star))
-        return ranked[:beam_width]
+    assert len(results) == np.count_nonzero(counts)
+    assert charged <= budget + 1e-8
 
-    counts = np.zeros(len(t), dtype=int)
-    ready_after = np.zeros(len(t))
-    covered = np.zeros(n, dtype=bool)
-    result = []
-    now = 0.
-    while True:
-        actions = candidates(now, counts, ready_after, covered)
-        if not actions:
-            break
-        if not result or depth == 1:
-            choice = actions[0][0]
-        else:
-            # prefix, counts, next-eligible epochs, end, P, E, coverage
-            beam = [((), counts, ready_after, now, 0., 0., covered)]
-            terminal = []
+    selected = np.flatnonzero(allocation)
 
-            def rank(state):
-                prefix, _, _, end, pg, eg, _ = state
-                first = prefix[0]
-                first_p = (float(np.count_nonzero(masks[first.star] & ~covered) / n)
-                           if objective == "P" else 0.)
-                return (-pg,-eg,-first_p,-rewards[first.star],end,
-                        tuple(v.star for v in prefix))
+    effective = (
+        float(allocation[selected].sum() / reference[selected].sum())
+        if selected.size else 1.0
+    )
 
-            for _ in range(depth):
-                expanded = []
-                for prefix, c, ra, epoch, pg, eg, cov in beam:
-                    next_actions = actions if not prefix else candidates(epoch,c,ra,cov)
-                    if not next_actions and prefix:
-                        terminal.append((prefix,c,ra,epoch,pg,eg,cov))
-                    for v, dp, de in next_actions:
-                        cc=c.copy(); rr=ra.copy()
-                        cc[v.star]+=1; rr[v.star]=v.end+revisit_wait
-                        expanded.append((prefix+(v,),cc,rr,v.end,pg+dp,eg+de,cov|masks[v.star]))
-                if not expanded:
-                    beam=[]
-                    break
-                beam=sorted(expanded,key=rank)[:beam_width]
-            choice=min(beam+terminal,key=rank)[0][0]
-        result.append(choice)
-        counts[choice.star]+=1
-        ready_after[choice.star]=choice.end+revisit_wait
-        now=choice.end
-        covered |= masks[choice.star]
-    return tuple(result)
+    return effective, tuple(results), records, allocation
 
 
-def accumulate_revisit_snr(indices, snr, threshold, independent, combined, total_snr):
-    """Update unique independent and ideal trajectory-aligned SNR detections.
+def _linearj_reference_cost_choice(candidates, old, counts, reward, epoch, budget, rng):
+    """Upstream detection-only cost, no occulter; fixed seeded first tie.
 
-    This is evaluation/postprocessing only: no held-out planet enters planning.
-    total_snr stores per-planet quadrature across independent visits.
-    Returns newly detected independent/combined counts and raw visit count.
+    No slew; omit common normalization of [1,1,1,1,2,1].
+    E rewards must already be scaled to [0,1], like P completeness.
+    Includes the previous star as the adjacency origin as upstream does.
     """
-    ids=np.asarray(indices)
-    values=np.asarray(snr,dtype=float)
-    if (ids.ndim!=1 or values.shape!=ids.shape or len(np.unique(ids))!=len(ids)
-            or not np.issubdtype(ids.dtype,np.integer)
-            or not np.isfinite(values).all() or np.any(values<0)
-            or not np.isfinite(threshold) or threshold<=0):
-        raise ValueError("Invalid per-visit SNR/planet identity.")
-    raw=set(map(int,ids[values>=threshold]))
-    new=raw-independent
-    independent.update(raw)
-    new_combined=set()
-    for i,v in zip(ids,values):
-        i=int(i)
-        total_snr[i]=float(np.hypot(total_snr.get(i,0.),v))
-        if total_snr[i]>=threshold and i not in combined:
-            new_combined.add(i)
-    combined.update(new_combined)
-    if not independent.issubset(combined):
-        raise RuntimeError("Independent detections must be included in combined detections.")
-    return len(new),len(new_combined),len(raw)
-
-
-
-def select_linearj_scaled(
-    reference_times, windows, matrices, budget, overhead, multiplier,
-    cutoff, objective="E", depth=2, beam_width=8,
-):
-    """Calibrate one common reference-exposure multiplier before evaluation.
-
-    Keep the native LinearJ traversal and relative physical reference times.
-    The scale search ranks feasible schedules by science integration days,
-    NOT their expected yield or held-out detections. The unscaled schedule
-    is always a candidate. Visibility can make utilization nonmonotone, so
-    use a bounded explicit grid rather than a monotonic root finder.
-
-    Returns (scale, visits, trial_records). No per-target exposure optimizer.
-    """
-    reference = np.asarray(reference_times, dtype=float)
-    records = []
-
-    def trial(alpha):
-        alpha = float(alpha)
-        if not np.isfinite(alpha) or alpha <= 0:
-            raise ValueError("Invalid LinearJ scale.")
-        with np.errstate(over="ignore", invalid="ignore"):
-            scaled = reference * alpha
-        visits = select_linearj_native(
-            scaled, windows, matrices, budget, overhead, multiplier, cutoff,
-            objective=objective, depth=depth, beam_width=beam_width,
-        )
-        science = float(sum(v.exposure for v in visits))
-        observation = float(multiplier * science + overhead * len(visits))
-        final = float(visits[-1].end) if visits else 0.0
-        row = dict(
-            alpha=alpha, targets=len(visits), science_days=science,
-            observation_days=observation, idle_days=max(0., final-observation),
-            tail_days=max(0., budget-final),
-        )
-        records.append(row)
-        return visits, row
-
-    baseline, base = trial(1.0)
-    if budget <= overhead:
-        base["selected"] = True
-        return 1.0, baseline, records
-
-    # Anchor: science time that could be spent if the unscaled target count
-    # were preserved. This is an estimate, not an assertion of feasibility.
-    if base["science_days"] > 0:
-        available = max(0., budget - overhead * base["targets"])
-        anchor = available / (multiplier * base["science_days"])
-    else:
-        valid = reference[np.isfinite(reference) & (reference > 0)]
-        anchor = (min(1., (budget-overhead)/(multiplier*float(valid.min())))
-                  if valid.size else 1.)
-    if not np.isfinite(anchor) or anchor <= 0:
-        anchor = 1.
-    # Nine log-spaced scales within a factor two of the anchor, plus alpha=1.
-    # A bounded scale range avoids an unconstrained search that could select
-    # a single arbitrarily long observation just to fill the mission.
-    scales = np.unique(np.r_[1., np.geomspace(anchor/2., anchor*2., 9)])
-    best_visits, best = baseline, base
-
-    def rank(row):
-        # Primary: more actual science integration; tie: closest to native.
-        return (-row["science_days"], abs(np.log(row["alpha"])),
-                row["alpha"])
-
-    for alpha in scales:
-        if alpha == 1.:
-            continue
-        visits, row = trial(alpha)
-        if rank(row) < rank(best):
-            best_visits, best = visits, row
-
-    # Refine locally between neighbouring tested scales; no assumption of
-    # monotonic feasibility. Use the same selection criterion.
-    pos = int(np.flatnonzero(scales == best["alpha"])[0])
-    refine = []
-    if pos:
-        refine.append(float(np.exp((np.log(scales[pos-1])+np.log(scales[pos]))/2)))
-    if pos+1 < len(scales):
-        refine.append(float(np.exp((np.log(scales[pos])+np.log(scales[pos+1]))/2)))
-    for alpha in refine:
-        if any(row["alpha"] == alpha for row in records):
-            continue
-        visits, row = trial(alpha)
-        if rank(row) < rank(best):
-            best_visits, best = visits, row
-
-    for row in records:
-        row["selected"] = row is best
-        row["anchor"] = float(anchor)
-    return best["alpha"], best_visits, records
+    candidates = np.asarray(candidates, dtype=int)
+    if not candidates.size:
+        raise ValueError("No feasible candidates.")
+    nodes = candidates.copy()
+    if old is None or len(candidates) == 1 and candidates[0] == old:
+        best = candidates[reward[candidates] == reward[candidates].max()]
+        return int(rng.choice(best))
+    if old not in nodes:
+        nodes = np.append(nodes, old)
+    costs = (1 - reward[nodes]) - (counts[nodes] == 0) * (epoch / budget)**2
+    costs = costs + (counts[nodes] == 0)  # not on revisit list yet
+    A = np.broadcast_to(costs, (len(nodes), len(nodes))).copy()
+    np.fill_diagonal(A, np.inf)
+    origin = int(np.flatnonzero(nodes == old)[0])
+    first = A[origin, :, None] + A
+    # Only actual feasible candidates may be selected for the first step.
+    first[~np.isin(nodes, candidates), :] = np.inf
+    if not np.isfinite(first).any():
+        return int(candidates[np.argmax(reward[candidates])])
+    k, _ = np.unravel_index(np.argmin(first), first.shape)
+    return int(nodes[k])
 
 
 # ============================================================
@@ -2952,12 +2769,9 @@ def configure_life_chronological_policy(
     """Configure a chronological LIFE scheduling policy.
 
     Greedy and randomized scheduling use fixed reference integration times.
-    LinearJ uses windowed aHGS allocation followed by bounded resequencing.
-    LinearJ-native uses independent physical reference integration times.
-    LinearJ-scaled calibrates a single common multiplier on those times.
+    LinearJ uses independent reference times and flexible visibility windows.
 
-    LinearJ maximizes cumulative reward over feasible fixed-exposure prefixes. Its traversal depth is controlled by
-    linearj_depth, which defaults to two as in upstream EXOSIMS.
+    LinearJ uses two-step cost-based traversal with mission-wide E/P rewards.
     Allocation-based policies use common visibility and resource
     filtering.
     SLSQP defaults to dynamic warm-start reoptimization, as upstream does.
@@ -2970,11 +2784,6 @@ def configure_life_chronological_policy(
         "lookahead",
         "random",
         "linearj",
-        "linearj_native",
-        "linearj_scaled",
-        "linearj_native_revisit",
-        "linearj_scaled_revisit",
-        "linearj_exosims",
         "slsqp",
         "ayo",
         "lifesimft_greedy",
@@ -2996,11 +2805,6 @@ def configure_life_chronological_policy(
         "ayo_window",
         "slsqp_window",
         "linearj",
-        "linearj_native",
-        "linearj_scaled",
-        "linearj_native_revisit",
-        "linearj_scaled_revisit",
-        "linearj_exosims",
     ):
         raise NotImplementedError(
             "P optimization is not yet implemented for this policy."
@@ -3021,16 +2825,10 @@ def configure_life_chronological_policy(
     config["policy"] = policy
     config["objective"] = objective
 
-    if policy in ("linearj", "linearj_native", "linearj_scaled",
-                  "linearj_native_revisit", "linearj_scaled_revisit", "linearj_exosims"):
-        if (
-            isinstance(linearj_depth, bool)
-            or not isinstance(linearj_depth, (int, np.integer))
-            or linearj_depth < 1
-        ):
-            raise ValueError("LinearJ traversal depth must be a positive integer.")
-
-        config["linearj_depth"] = int(linearj_depth)
+    if policy == "linearj":
+        if linearj_depth != 2:
+            raise ValueError("LinearJ requires depth two.")
+        config["linearj_depth"] = 2
 
     if objective == "P":
         thresholds = np.stack(
@@ -3128,112 +2926,43 @@ def configure_life_chronological_policy(
     overhead = config["overhead"]
     multiplier = config["multiplier"]
 
-    if policy == "linearj_exosims":
-        from EXOSIMS.util.LIFELinearJReference import select_reference_visits
-        tables = getattr(self, "_life_reference_visit_tables", None)
-        if tables is None:
-            raise ValueError("Prepare independent dynamic completeness tables first.")
-        if linearj_depth != 2:
-            raise ValueError("The upstream LinearJ reference uses two traversal steps.")
+    if policy == "linearj":
         sInds = np.arange(TL.nStars)
+
         reference = self.calc_targ_intTime(
-            sInds, self.TimeKeeping.currentTimeAbs + np.full(TL.nStars, overhead)*u.day, mode
+            sInds,
+            self.TimeKeeping.currentTimeAbs
+            + np.full(TL.nStars, overhead) * u.day,
+            mode,
         ).to_value(u.day).copy()
-        reference[~np.isin(sInds,self.intTimeFilterInds)] = np.nan
-        np.testing.assert_array_equal(reference, tables["reference"])
-        windows = windows_from_keepout(config["grid"],self.koMaps[mode["syst"]["name"]])
-        wait = 91.25 if self.revisit_wait is None else float(self.revisit_wait.to_value(u.day))
-        cap = int(self.nVisitsMax)
-        config["windowed_visits"] = select_reference_visits(
-            reference, windows, tables["counts"], tables["first"], budget, overhead,
-            multiplier, config["cutoff"], objective, cap=cap, revisit_wait=wait,
+
+        reference[
+            ~np.isin(sInds, self.intTimeFilterInds)
+        ] = np.nan
+
+        windows = windows_from_keepout(
+            config["grid"],
+            self.koMaps[mode["syst"]["name"]],
+        )
+
+        ratio, visits, records, allocation = allocate_linearj_flexible(
+            reference,
+            windows,
+            config["planning_matrices"],
+            budget,
+            overhead,
+            multiplier,
+            config["cutoff"],
+            objective=objective,
             seed=random_seed,
         )
-        config["linearj_reference_times"] = reference
-        config["linearj_scale"] = 1.0
-        config["linearj_scale_trials"] = []
-        config["linearj_revisit_wait"] = wait
-        config["linearj_revisit_cap"] = cap
-        # The P reference cost is star-local completeness, not joint mission P.
-        config.pop("covered", None)
-        config.pop("coverage_thresholds", None)
-        return
 
-    if policy in ("linearj_native_revisit", "linearj_scaled_revisit"):
-        sInds=np.arange(TL.nStars)
-        reference=self.calc_targ_intTime(
-            sInds,self.TimeKeeping.currentTimeAbs+np.full(TL.nStars,overhead)*u.day,mode
-        ).to_value(u.day)
-        reference=np.asarray(reference,dtype=float).copy()
-        reference[~np.isin(sInds,self.intTimeFilterInds)]=np.nan
-        windows=windows_from_keepout(config["grid"],self.koMaps[mode["syst"]["name"]])
-        alpha=1.0
-        trials=[]
-        if policy=="linearj_scaled_revisit":
-            # Retain the original single-visit calibration, not a new revisit
-            # optimized scale. This isolates the effect of enabling revisits.
-            alpha, _, trials=select_linearj_scaled(
-                reference,windows,config["planning_matrices"],budget,overhead,
-                multiplier,config["cutoff"],objective=objective,
-                depth=config["linearj_depth"],beam_width=beam_width,
-            )
-        wait=91.25 if self.revisit_wait is None else float(self.revisit_wait.to_value(u.day))
-        cap=int(self.nVisitsMax)
-        visits=select_linearj_revisit(
-            alpha*reference,windows,config["planning_matrices"],budget,overhead,
-            multiplier,config["cutoff"],objective=objective,
-            depth=config["linearj_depth"],beam_width=beam_width,
-            max_visits=cap,revisit_wait=wait,
-        )
-        config["linearj_reference_times"]=reference
-        config["linearj_scale"]=float(alpha)
-        config["linearj_scale_trials"]=trials
-        config["linearj_revisit_wait"]=wait
-        config["linearj_revisit_cap"]=cap
-        config["windowed_visits"]=visits
-        # No single-visit planned_allocation or planned E/P: that accounting
-        # would treat repeats incorrectly. The explicit schedule is the plan.
-        return
-
-    if policy in ("linearj_native", "linearj_scaled"):
-        # Same physical reference-planet time API as the unconfigured
-        # LIFE native survey. Candidate times are not a global allocation.
-        sInds = np.arange(TL.nStars)
-        reference_times = self.calc_targ_intTime(
-            sInds,
-            self.TimeKeeping.currentTimeAbs + np.full(TL.nStars, overhead) * u.day,
-            mode,
-        ).to_value(u.day)
-        # Preserve the existing reference-time eligibility filter.
-        reference_times = np.asarray(reference_times, dtype=float).copy()
-        require_ref = np.isin(sInds, self.intTimeFilterInds)
-        reference_times[~require_ref] = np.nan
-        windows = windows_from_keepout(
-            config["grid"], self.koMaps[mode["syst"]["name"]]
-        )
-        if policy == "linearj_scaled":
-            alpha, visits, trials = select_linearj_scaled(
-                reference_times, windows, config["planning_matrices"], budget,
-                overhead, multiplier, config["cutoff"], objective=objective,
-                depth=config["linearj_depth"], beam_width=beam_width,
-            )
-            config["linearj_scale"] = float(alpha)
-            config["linearj_scale_trials"] = trials
-        else:
-            visits = select_linearj_native(
-                reference_times, windows, config["planning_matrices"], budget,
-                overhead, multiplier, config["cutoff"], objective=objective,
-                depth=config["linearj_depth"], beam_width=beam_width,
-            )
-        # Record executed reservations after independent selection; there
-        # was no budget-wide optimizer before the selection.
-        allocation = np.zeros(TL.nStars)
-        for visit in visits:
-            allocation[visit.star] = visit.exposure
-        config["linearj_reference_times"] = reference_times
         config["windowed_visits"] = visits
+        config["linearj_reference_times"] = reference
+        config["linearj_reference_ratio"] = ratio
+        config["linearj_diagnostics"] = records
 
-    elif policy in ("lifesimft_greedy_window", "linearj"):
+    elif policy == "lifesimft_greedy_window":
         windows = windows_from_keepout(
             config["grid"],
             self.koMaps[mode["syst"]["name"]],
@@ -3252,19 +2981,6 @@ def configure_life_chronological_policy(
             star_ids=[comp.PlanetPopulation.get_ppop_star_id(name) for name in TL.Name],
         )
 
-        if policy == "linearj":
-            visits = select_linearj(
-                allocation,
-                visits,
-                windows,
-                matrices,
-                budget,
-                overhead,
-                multiplier,
-                objective,
-                depth=config["linearj_depth"],
-                beam_width=beam_width,
-            )
         config["windowed_visits"] = visits
 
     elif policy in ("ayo_window", "slsqp_window"):
@@ -3975,15 +3691,11 @@ def static_probability_actions(self, now, visited):
     return None, [], False
 
 
-def next_windowed_visit(config, visited, completed_visits=None):
-    """Return the next reservation, by visit index for revisit policies."""
-    if config.get("policy") in ("linearj_native_revisit", "linearj_scaled_revisit", "linearj_exosims"):
-        if completed_visits is None or completed_visits < 0:
-            raise ValueError("Revisit dispatch requires completed observation count.")
-        visits=config["windowed_visits"]
-        return visits[completed_visits] if completed_visits < len(visits) else None
+def next_windowed_visit(config, visited):
+    """Return the next unvisited reserved target."""
     return next(
-        (visit for visit in config["windowed_visits"] if visit.star not in visited),
+        (visit for visit in config["windowed_visits"]
+         if visit.star not in visited),
         None,
     )
 
@@ -3994,7 +3706,7 @@ def _life_lookahead_search(self, now, visited):
     config["recovery_active"] = False
 
     if config["policy"] in WINDOWED_POLICIES:
-        visit = next_windowed_visit(config, visited, int(np.sum(self.starVisits)))
+        visit = next_windowed_visit(config, visited)
 
         if visit is None:
             return None
@@ -4004,11 +3716,6 @@ def _life_lookahead_search(self, now, visited):
 
         if now > visit.departure + 1e-9:
             raise RuntimeError("Visibility-aware scheduler missed a reserved visit.")
-
-        if config["policy"] == "linearj_exosims":
-            # Only exposure is executed by _next_life_lookahead_target;
-            # the precomputed reference traversal already chose this action.
-            return (visit.star, visit.exposure, visit.end-visit.departure, 0.)
 
         matrix = config["planning_matrices"][visit.star]
 

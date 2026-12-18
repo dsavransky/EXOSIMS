@@ -517,7 +517,7 @@ class LIFESurveySimulation(SurveySimulation):
             policy = config.get("policy")
 
             if policy in scheduling.WINDOWED_POLICIES:
-                visit = scheduling.next_windowed_visit(config, visited, int(np.sum(self.starVisits)))
+                visit = scheduling.next_windowed_visit(config, visited)
 
                 if visit is None or visit.departure <= now:
                     return False
@@ -1282,10 +1282,6 @@ class LIFESurveySimulation(SurveySimulation):
             return {}, None, None, None
 
         sInd, exposure, _, _ = action
-        if config.get("policy") in ("linearj_native_revisit", "linearj_scaled_revisit", "linearj_exosims"):
-            if self.starVisits[sInd] >= self.nVisitsMax:
-                raise RuntimeError("Reserved revisit exceeds visit cap.")
-
         intTime = exposure * u.day
 
         max_time = min(

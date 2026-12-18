@@ -417,7 +417,6 @@ def windows_from_keepout(grid, visible, margin=2e-9):
 WINDOWED_POLICIES = (
     "linearj",
     "lifesimft_greedy_window",
-    "ayo_window",
     "slsqp_window",
 )
 
@@ -2310,53 +2309,6 @@ def allocate_ayo(
 # ============================================================
 
 
-def select_greedy_reference(actions, config):
-    """Select a target by the existing Greedy reference policy."""
-
-    def greedy_rank(action):
-        sInd, exposure, cost, reward = action
-
-        first = config["first_detection_times"][sInd]
-
-        probability = (
-            np.searchsorted(
-                first,
-                exposure,
-                side="right",
-            )
-            / first.size
-        )
-
-        return (
-            -probability,
-            cost,
-            sInd,
-            exposure,
-        )
-
-    return min(actions, key=greedy_rank)
-
-
-# ============================================================
-# Random - Reference policy
-# ============================================================
-
-
-def select_random_reference(actions, config):
-    """Select a feasible target using randomized priority."""
-    priority = config["random_priority"]
-
-    return min(
-        actions,
-        key=lambda action: priority[action[0]],
-    )
-
-
-# ============================================================
-# LinearJ - Detection-only cumulative transition cost
-# ============================================================
-
-
 def linearj_joint_probability_choice(
     candidates, masks, covered, first_visit, rng
 ):
@@ -2674,89 +2626,9 @@ def _linearj_reference_cost_choice(candidates, old, counts, reward, epoch, budge
 # ============================================================
 
 
-def select_lookahead(self, now, visited, config, *, expected_yield=False):
-    """Run bounded beam search for expected yield or joint probability."""
-    # State: time, visited targets, reward, first action, coverage.
-    coverage = None if expected_yield else config.get("covered")
-
-    beam = [(now, frozenset(visited), 0.0, None, coverage)]
-
-    terminal = []
-
-    def rank(state):
-        end, _, reward, first, _ = state
-
-        return (
-            -reward / (end - now),
-            -reward,
-            first[0],
-            first[1],
-        )
-
-    for _ in range(config["depth"]):
-        expanded = []
-
-        for current, used, reward, first, covered in beam:
-            epoch, actions = self._life_future_actions(
-                current,
-                used,
-                covered=covered,
-                expected_yield=expected_yield,
-            )
-
-            if not actions:
-                if first is not None:
-                    terminal.append((current, used, reward, first, covered))
-
-                continue
-
-            for action in actions[: config["beam_width"]]:
-                sInd, exposure, cost, gain = action
-
-                next_covered = covered
-
-                if covered is not None:
-                    detected = config["coverage_thresholds"][sInd] <= exposure
-
-                    gain = mission_reward(detected, "P", covered)
-
-                    # Each hypothetical branch receives its own mask.
-                    next_covered = covered | detected
-
-                expanded.append(
-                    (
-                        epoch + cost,
-                        used | {sInd},
-                        reward + gain,
-                        action if first is None else first,
-                        next_covered,
-                    )
-                )
-
-        if not expanded:
-            beam = []
-            break
-
-        expanded.sort(key=rank)
-
-        beam = expanded[: config["beam_width"]]
-
-    candidates = beam + terminal
-
-    if not candidates:
-        return None
-
-    return min(candidates, key=rank)[3]
-
-
-# ============================================================
-# Shared chronological policy configuration
-# ============================================================
-
-
 def configure_life_chronological_policy(
     self,
-    policy="lookahead",
+    policy="lifesimft_greedy_window",
     depth=1,
     beam_width=8,
     random_seed=42,
@@ -2780,35 +2652,15 @@ def configure_life_chronological_policy(
     (marginal joint P for the extension).
     """
     if policy not in (
-        "greedy",
-        "lookahead",
-        "random",
-        "linearj",
-        "slsqp",
-        "ayo",
-        "lifesimft_greedy",
         "lifesimft_greedy_window",
-        "ayo_window",
+        "ayo",
         "slsqp_window",
+        "linearj",
     ):
         raise ValueError("Unknown LIFE scheduling policy.")
 
     if objective not in ("E", "P"):
         raise ValueError("Objective must be E or P.")
-
-    if objective == "P" and policy not in (
-        "lifesimft_greedy",
-        "lookahead",
-        "slsqp",
-        "ayo",
-        "lifesimft_greedy_window",
-        "ayo_window",
-        "slsqp_window",
-        "linearj",
-    ):
-        raise NotImplementedError(
-            "P optimization is not yet implemented for this policy."
-        )
 
     if self.TimeKeeping.currentTimeNorm != 0 * u.day:
         raise ValueError("Configure the policy at mission start.")
@@ -2817,7 +2669,7 @@ def configure_life_chronological_policy(
         raise ValueError("Configure the policy before observations.")
 
     self.configure_life_lookahead(
-        depth=depth if policy == "lookahead" else 1,
+        depth=1,
         beam_width=beam_width,
     )
 
@@ -2845,11 +2697,10 @@ def configure_life_chronological_policy(
         raise ValueError("Recovery configuration must be boolean.")
 
     if recover_unused_time:
-        if not (
-            policy in ("ayo", "lifesimft_greedy")
-            or (policy == "slsqp" and not slsqp_static_opt_times)
-        ):
-            raise ValueError("Recovery is not supported for this policy.")
+        if policy != "ayo":
+            raise ValueError(
+                "Recovery is supported only for AYO."
+            )
 
         config["recovery_options"] = config["options"].copy()
         config["recovery_visits"] = []
@@ -2868,59 +2719,6 @@ def configure_life_chronological_policy(
     TL = self.TargetList
     comp = self.Completeness
     mode = config["mode"]
-
-    if policy == "lookahead":
-        return
-
-    if policy in ("greedy", "random"):
-        if policy == "random":
-            rng = np.random.default_rng(random_seed)
-            config["random_priority"] = rng.permutation(TL.nStars)
-
-        first_detection_times = []
-        options = []
-
-        reference_times = TL.int_tmin.to_value(u.day)
-
-        for sInd, matrix in enumerate(config["planning_matrices"]):
-            first = np.min(
-                matrix,
-                axis=1,
-                initial=np.inf,
-            )
-
-            first_detection_times.append(np.sort(first))
-
-            exposure = float(reference_times[sInd])
-
-            if (
-                not np.isfinite(exposure)
-                or exposure <= 0
-                or exposure > config["cutoff"]
-            ):
-                options.append((np.empty(0), np.empty(0), np.empty(0)))
-                continue
-
-            reward = float(np.count_nonzero(matrix <= exposure) / matrix.shape[0])
-
-            if reward <= 0:
-                options.append((np.empty(0), np.empty(0), np.empty(0)))
-                continue
-
-            cost = config["overhead"] + config["multiplier"] * exposure
-
-            options.append(
-                (
-                    np.array([exposure]),
-                    np.array([reward]),
-                    np.array([reward / cost]),
-                )
-            )
-
-        config["first_detection_times"] = first_detection_times
-        config["options"] = options
-
-        return
 
     budget = config["end"]
     overhead = config["overhead"]
@@ -2983,7 +2781,7 @@ def configure_life_chronological_policy(
 
         config["windowed_visits"] = visits
 
-    elif policy in ("ayo_window", "slsqp_window"):
+    elif policy == "slsqp_window":
         windows = windows_from_keepout(
             config["grid"], self.koMaps[mode["syst"]["name"]]
         )
@@ -2998,226 +2796,96 @@ def configure_life_chronological_policy(
                 )
                 for i in range(TL.nStars)
             ]
-            if policy == "ayo_window":
-                name = (
-                    "expected_detections"
-                    if objective == "E"
-                    else "probability_at_least_one"
-                )
-                allocation, visits = allocate_ayo(
-                    [f[name][0] for f in fits],
-                    config["options"],
-                    budget,
-                    overhead,
-                    multiplier,
-                    objective=objective,
-                    thresholds=thresholds,
-                    windows=windows,
-                )
-                # Zero exact-reward reservations are not dispatched.
-                for i, m in enumerate(matrices):
-                    if not np.any(m <= allocation[i]):
-                        allocation[i] = 0.0
-                visits = pack_window_order(
-                    allocation,
-                    [v.star for v in visits],
+            wc = (windows, matrices, budget, overhead, multiplier, config["cutoff"])
+
+            def solve_windowed(kind):
+                local_thresholds = thresholds if kind == "P" else None
+                seed = initialize_life_slsqp(
+                    self,
+                    budget * u.day,
+                    mode,
+                    n_bins=n_bins,
+                    objective=kind,
+                    thresholds=local_thresholds,
+                    window_config=wc,
+                ).to_value(u.day)
+                seed, order = repair_window_seed(
+                    seed,
+                    matrices,
                     windows,
                     budget,
                     overhead,
                     multiplier,
+                    config["cutoff"],
+                    kind,
+                    local_thresholds,
                 )
-            else:
-                wc = (windows, matrices, budget, overhead, multiplier, config["cutoff"])
+                return refine_windowed_slsqp(
+                    seed,
+                    order,
+                    matrices,
+                    [f["expected_detections"][0] for f in fits],
+                    windows,
+                    budget,
+                    overhead,
+                    multiplier,
+                    config["cutoff"],
+                    kind,
+                    local_thresholds,
+                )
 
-                def solve_windowed(kind):
-                    local_thresholds = thresholds if kind == "P" else None
-                    seed = initialize_life_slsqp(
-                        self,
-                        budget * u.day,
-                        mode,
-                        n_bins=n_bins,
-                        objective=kind,
-                        thresholds=local_thresholds,
-                        window_config=wc,
-                    ).to_value(u.day)
-                    seed, order = repair_window_seed(
-                        seed,
-                        matrices,
-                        windows,
-                        budget,
-                        overhead,
-                        multiplier,
-                        config["cutoff"],
-                        kind,
-                        local_thresholds,
-                    )
-                    return refine_windowed_slsqp(
-                        seed,
-                        order,
-                        matrices,
-                        [f["expected_detections"][0] for f in fits],
-                        windows,
-                        budget,
-                        overhead,
-                        multiplier,
-                        config["cutoff"],
-                        kind,
-                        local_thresholds,
-                    )
+            allocation, visits, records = solve_windowed(objective)
+            config["windowed_slsqp_diagnostics"] = records
 
-                allocation, visits, records = solve_windowed(objective)
-                config["windowed_slsqp_diagnostics"] = records
+            if objective == "P":
+                primary_score = exact_window_score(
+                    allocation, matrices, "P", thresholds
+                )
 
-                if objective == "P":
-                    primary_score = exact_window_score(
-                        allocation, matrices, "P", thresholds
-                    )
+                if primary_score[0] == 1.0:
+                    # The probability optimum is already attained.
+                    # Reopen the full target catalog using native E
+                    # initialization and refinement, not aHGS.
+                    primary_init = self._life_slsqp_initialization
+                    primary_bilp = self._life_bilp_diagnostics
 
-                    if primary_score[0] == 1.0:
-                        # The probability optimum is already attained.
-                        # Reopen the full target catalog using native E
-                        # initialization and refinement, not aHGS.
-                        primary_init = self._life_slsqp_initialization
-                        primary_bilp = self._life_bilp_diagnostics
-
-                        try:
-                            candidate, candidate_visits, secondary_records = (
-                                solve_windowed("E")
-                            )
-                            secondary_init = self._life_slsqp_initialization
-                        finally:
-                            self._life_slsqp_initialization = primary_init
-                            self._life_bilp_diagnostics = primary_bilp
-
-                        candidate_score = exact_window_score(
-                            candidate, matrices, "P", thresholds
+                    try:
+                        candidate, candidate_visits, secondary_records = (
+                            solve_windowed("E")
                         )
+                        secondary_init = self._life_slsqp_initialization
+                    finally:
+                        self._life_slsqp_initialization = primary_init
+                        self._life_bilp_diagnostics = primary_bilp
 
-                        accepted = (
-                            candidate_visits is not None
-                            and accept_saturated_probability_secondary(
-                                allocation, candidate, matrices, thresholds
-                            )
+                    candidate_score = exact_window_score(
+                        candidate, matrices, "P", thresholds
+                    )
+
+                    accepted = (
+                        candidate_visits is not None
+                        and accept_saturated_probability_secondary(
+                            allocation, candidate, matrices, thresholds
                         )
+                    )
 
-                        config["windowed_slsqp_secondary"] = {
-                            "primary_score": primary_score,
-                            "candidate_score": candidate_score,
-                            "accepted": accepted,
-                            "initialization": secondary_init,
-                            "refinement": secondary_records,
-                        }
+                    config["windowed_slsqp_secondary"] = {
+                        "primary_score": primary_score,
+                        "candidate_score": candidate_score,
+                        "accepted": accepted,
+                        "initialization": secondary_init,
+                        "refinement": secondary_records,
+                    }
 
-                        if accepted:
-                            allocation = candidate
-                            visits = candidate_visits
+                    if accepted:
+                        allocation = candidate
+                        visits = candidate_visits
             if visits is None:
                 raise RuntimeError("Windowed allocation has no schedule witness.")
         config["windowed_visits"] = visits
 
     elif budget <= overhead:
         allocation = np.zeros(TL.nStars)
-
-    elif policy == "lifesimft_greedy":
-        # Use the same threshold margin as chronological Lookahead
-        # to avoid losing detections through unit-conversion roundoff.
-        matrices = [matrix + 1e-10 for matrix in config["planning_matrices"]]
-
-        allocation = allocate_greedy(
-            matrices,
-            budget,
-            objective=objective,
-            overhead=overhead,
-            multiplier=multiplier,
-            cutoff=config["cutoff"],
-            star_ids=[comp.PlanetPopulation.get_ppop_star_id(name) for name in TL.Name],
-        )
-
-    elif policy == "slsqp":
-        if objective == "E":
-            allocation = self.optimize_life_expected_yield(
-                budget * u.day,
-                mode,
-                n_bins=n_bins,
-            ).to_value(u.day)
-
-        else:
-            thresholds = np.stack(
-                [
-                    np.min(matrix, axis=1, initial=np.inf)
-                    for matrix in config["planning_matrices"]
-                ]
-            )
-
-            allocation = self.optimize_life_expected_yield(
-                budget * u.day,
-                mode,
-                n_bins=n_bins,
-                objective="P",
-                thresholds=thresholds,
-            )
-
-            allocation = refine_probability_allocation(
-                self,
-                budget * u.day,
-                mode,
-                allocation,
-                thresholds,
-                n_bins=n_bins,
-            ).to_value(u.day)
-
-            matrices = config["planning_matrices"]
-            primary_score = exact_window_score(allocation, matrices, "P", thresholds)
-
-            if primary_score[0] == 1.0:
-                diagnostic_names = (
-                    "_life_slsqp_initialization",
-                    "_life_bilp_diagnostics",
-                    "_life_slsqp_optimization",
-                    "_life_slsqp_secondary_optimization",
-                )
-
-                missing = object()
-                primary_diagnostics = {
-                    name: getattr(self, name, missing) for name in diagnostic_names
-                }
-
-                try:
-                    candidate = self.optimize_life_expected_yield(
-                        budget * u.day,
-                        mode,
-                        n_bins=n_bins,
-                    ).to_value(u.day)
-
-                    secondary_diagnostics = {
-                        name: getattr(self, name, None) for name in diagnostic_names
-                    }
-
-                finally:
-                    for name, value in primary_diagnostics.items():
-                        if value is missing:
-                            if hasattr(self, name):
-                                delattr(self, name)
-                        else:
-                            setattr(self, name, value)
-
-                candidate_score = exact_window_score(
-                    candidate, matrices, "P", thresholds
-                )
-
-                accepted = accept_saturated_probability_secondary(
-                    allocation, candidate, matrices, thresholds
-                )
-
-                config["slsqp_full_catalog_secondary"] = {
-                    "primary_score": primary_score,
-                    "candidate_score": candidate_score,
-                    "accepted": accepted,
-                    "diagnostics": secondary_diagnostics,
-                }
-
-                if accepted:
-                    allocation = candidate
 
     else:
         upper = min(
@@ -3283,18 +2951,6 @@ def configure_life_chronological_policy(
 
     config["planned_allocation"] = allocation.copy()
 
-    if policy == "slsqp":
-        if not isinstance(slsqp_static_opt_times, (bool, np.bool_)):
-            raise ValueError("slsqp_static_opt_times must be boolean.")
-        config["slsqp_static_opt_times"] = bool(slsqp_static_opt_times)
-        config["slsqp_n_bins"] = n_bins
-        config["slsqp_warm_allocation"] = allocation.copy()
-        # Upstream intTimeFilterInds is fixed from the initial optimized t0.
-        config["slsqp_eligible"] = allocation > 0
-        if not isinstance(random_seed, (int, np.integer)) or random_seed < 0:
-            raise ValueError("SLSQP tie seed must be a nonnegative integer.")
-        config["slsqp_random_seed"] = int(random_seed)
-
     statistics = comp.get_ppop_detection_statistics(
         allocation * u.day,
         TL,
@@ -3308,8 +2964,7 @@ def configure_life_chronological_policy(
         allocation,
         statistics["expected_detections"],
     ):
-        minimum = (1.0 * u.s).to_value(u.day) if policy == "slsqp" else 0.0
-        if exposure > 0 and exposure >= minimum and reward > 0:
+        if exposure > 0 and reward > 0:
             rate = reward / (overhead + multiplier * exposure)
 
             options.append(
@@ -3330,211 +2985,6 @@ def configure_life_chronological_policy(
             )
 
     config["options"] = options
-
-
-def select_slsqp_target(actions, config, visited):
-    """Upstream maxC dispatch, adapted to LIFE E and conditional joint P.
-
-    The input actions are already visibility- and resource-filtered. E uses
-    absolute expected count; P uses marginal coverage of planning universes
-    not yet covered. Neither divides reward by observing time. Upstream
-    randomly breaks maximum-completeness ties; use a dedicated reproducible
-    per-decision RNG so independent evaluation universes cannot affect ties.
-    Reject exposures below the upstream one-second observation minimum before
-    ranking, rather than rejecting a selected short exposure after ranking.
-    """
-    minimum = (1.0 * u.s).to_value(u.day)
-    candidates = [a for a in actions if a[1] >= minimum and a[3] > 0]
-    if not candidates:
-        return None
-    maximum = max(a[3] for a in candidates)
-    ties = sorted(
-        (a for a in candidates if a[3] == maximum), key=lambda a: (a[0], a[1])
-    )
-    if len(ties) == 1:
-        return ties[0]
-    rng = np.random.default_rng(
-        np.random.SeedSequence(
-            [config["slsqp_random_seed"], *sorted(int(i) for i in visited)]
-        )
-    )
-    return ties[int(rng.integers(len(ties)))]
-
-
-def slsqp_dynamic_actions(self, now, visited, *, commit=False, expected_yield=False):
-    """Reoptimize eligible start-visible targets, then apply full keepout.
-
-    This mirrors upstream calc_targ_intTime's warm-start solve. Previewing a
-    future epoch never updates warm times, visited targets or coverage. The
-    reference population and all threshold matrices remain unchanged.
-    """
-    config = self._life_lookahead_config
-    grid = config["grid"]
-    overhead = config["overhead"]
-    multiplier = config["multiplier"]
-    start = now + overhead
-    remaining = config["end"] - now
-    if start < grid[0] or start >= config["end"] or remaining <= overhead:
-        return []
-    lo = max(np.searchsorted(grid, start - 1e-9) - 1, 0)
-    last_good = config["next_bad"][:, lo] - 1
-    covered = None if expected_yield else config.get("covered")
-    objective = "E" if expected_yield else config["objective"]
-
-    if covered is not None and np.all(covered):
-        return []
-    warm = config["slsqp_warm_allocation"]
-    eligible = config["slsqp_eligible"]
-    indices = np.array(
-        [
-            i
-            for i in np.flatnonzero(eligible)
-            if i not in visited and last_good[i] >= lo
-        ],
-        dtype=int,
-    )
-    if indices.size == 0 or not np.any(warm[indices] > 0):
-        return []
-    # Keep preview metadata private as well as warm-start state. A failed solve
-    # remains an explicit error, not a silent switch to a different scheduler.
-    sentinel = object()
-    previous = getattr(self, "_life_slsqp_optimization", sentinel)
-    try:
-        refined = refine_life_slsqp(
-            self,
-            remaining * u.day,
-            config["mode"],
-            warm * u.day,
-            n_bins=config["slsqp_n_bins"],
-            objective=objective,
-            thresholds=config.get("coverage_thresholds"),
-            candidate_indices=indices,
-            covered=covered,
-        ).to_value(u.day)
-    finally:
-        if not commit:
-            if previous is sentinel:
-                if hasattr(self, "_life_slsqp_optimization"):
-                    del self._life_slsqp_optimization
-            else:
-                self._life_slsqp_optimization = previous
-    actions = []
-    minimum = (1.0 * u.s).to_value(u.day)
-    for i in indices:
-        exposure = float(refined[i])
-        end = min(config["end"], grid[last_good[i]])
-        capacity = min(config["cutoff"], (end - start - 1e-9) / multiplier)
-        if exposure < minimum or exposure > capacity:
-            continue
-        if covered is None:
-            matrix = config["planning_matrices"][i]
-            reward = float(np.count_nonzero(matrix <= exposure) / matrix.shape[0])
-        else:
-            reward = mission_reward(
-                config["coverage_thresholds"][i] <= exposure, "P", covered
-            )
-        if reward > 0:
-            actions.append((int(i), exposure, overhead + multiplier * exposure, reward))
-
-    if commit and (
-        actions or (config["objective"] == "E" and "recovery_options" not in config)
-    ):
-        warm[indices] = refined[indices]
-
-    return actions
-
-
-def slsqp_probability_gain_possible(self, now, visited):
-    """Check reachable probability gain within eligible visibility windows."""
-    config = self._life_lookahead_config
-    covered = config.get("covered")
-
-    if covered is None or np.all(covered):
-        return False
-
-    indices = np.array(
-        [i for i in np.flatnonzero(config["slsqp_eligible"]) if i not in visited],
-        dtype=int,
-    )
-
-    if indices.size == 0:
-        return False
-
-    thresholds = config["coverage_thresholds"][indices]
-
-    required = np.min(
-        thresholds[:, ~covered],
-        axis=1,
-        initial=np.inf,
-    )
-
-    minimum = (1.0 * u.s).to_value(u.day)
-    required = np.maximum(required, minimum)
-
-    grid = config["grid"]
-    overhead = config["overhead"]
-    multiplier = config["multiplier"]
-
-    epochs = np.concatenate(
-        (
-            [now],
-            grid[(grid > now + 1e-9) & (grid < config["end"])],
-        )
-    )
-
-    for epoch in epochs:
-        start = epoch + overhead
-
-        if start < grid[0] or start >= config["end"]:
-            continue
-
-        lo = max(
-            np.searchsorted(grid, start - 1e-9) - 1,
-            0,
-        )
-
-        last_good = config["next_bad"][indices, lo] - 1
-
-        end = np.minimum(
-            config["end"],
-            grid[np.maximum(last_good, 0)],
-        )
-
-        capacity = np.minimum(
-            config["cutoff"],
-            (end - start - 1e-9) / multiplier,
-        )
-
-        if np.any((last_good >= lo) & (required <= capacity)):
-            return True
-
-    return False
-
-
-def slsqp_future_actions(self, now, visited, *, expected_yield=False):
-    """Preview only strictly future epochs after the actual failed decision."""
-    config = self._life_lookahead_config
-    remaining = config["slsqp_eligible"] & (config["slsqp_warm_allocation"] > 0)
-    if not any(i not in visited for i in np.flatnonzero(remaining)):
-        return None, []
-    if not expected_yield and "covered" in config:
-        if not slsqp_probability_gain_possible(self, now, visited):
-            return None, []
-    for epoch in config["grid"]:
-        if epoch <= now + 1e-9:
-            continue
-        if epoch >= config["end"]:
-            break
-        actions = slsqp_dynamic_actions(
-            self,
-            float(epoch),
-            visited,
-            commit=False,
-            expected_yield=expected_yield,
-        )
-        if actions:
-            return float(epoch), actions
-    return None, []
 
 
 def recovery_future_actions(self, now, visited, *, objective=None):
@@ -3589,60 +3039,6 @@ def recovery_future_actions(self, now, visited, *, objective=None):
             return float(epoch), actions
 
     return None, []
-
-
-def slsqp_recovery_actions(self, now, visited, *, commit=False):
-    """Search primary and recovery actions in objective order."""
-    config = self._life_lookahead_config
-
-    def primary(expected_yield):
-        actions = slsqp_dynamic_actions(
-            self,
-            now,
-            visited,
-            commit=commit,
-            expected_yield=expected_yield,
-        )
-
-        if actions:
-            return now, actions
-
-        return slsqp_future_actions(
-            self,
-            now,
-            visited,
-            expected_yield=expected_yield,
-        )
-
-    if config["objective"] == "P":
-        epoch, actions = primary(False)
-
-        if actions:
-            return epoch, actions, False
-
-        epoch, actions = recovery_future_actions(
-            self,
-            now,
-            visited,
-            objective="P",
-        )
-
-        if actions:
-            return epoch, actions, True
-
-    epoch, actions = primary(True)
-
-    if actions:
-        return epoch, actions, False
-
-    epoch, actions = recovery_future_actions(
-        self,
-        now,
-        visited,
-        objective="E",
-    )
-
-    return epoch, actions, bool(actions)
 
 
 def static_probability_actions(self, now, visited):
@@ -3738,107 +3134,45 @@ def _life_lookahead_search(self, now, visited):
             reward,
         )
 
-    if config.get("policy") == "slsqp" and not config.get(
-        "slsqp_static_opt_times", True
-    ):
+    if config["policy"] != "ayo":
+        raise ValueError("Invalid LIFE scheduling policy.")
 
-        if "recovery_options" in config:
-            epoch, actions, recovered = slsqp_recovery_actions(
-                self,
-                now,
-                visited,
-                commit=True,
-            )
-
-            if not actions or epoch > now + 1e-9:
-                return None
-
-            config["recovery_active"] = recovered
-
-            if recovered:
-                return actions[0]
-
-            return select_slsqp_target(actions, config, visited)
-        actions = slsqp_dynamic_actions(self, now, visited, commit=True)
-
-        if (
-            not actions
-            and config["objective"] == "P"
-            and not slsqp_probability_gain_possible(self, now, visited)
-        ):
-            actions = slsqp_dynamic_actions(
-                self,
-                now,
-                visited,
-                commit=True,
-                expected_yield=True,
-            )
-
-        return select_slsqp_target(actions, config, visited)
-
-    policy = config.get("policy", "lookahead")
-
-    if config["objective"] == "P" and policy in ("ayo", "lifesimft_greedy", "slsqp"):
-        epoch, actions, recovered = static_probability_actions(self, now, visited)
+    if config["objective"] == "P":
+        epoch, actions, recovered = static_probability_actions(
+            self, now, visited
+        )
 
         if not actions or epoch > now + 1e-9:
             return None
 
         config["recovery_active"] = recovered
-
-        if policy == "slsqp" and not recovered:
-            return select_slsqp_target(actions, config, visited)
-
         return actions[0]
 
-    actions = self._life_lookahead_actions(
-        now,
-        visited,
-    )
+    actions = self._life_lookahead_actions(now, visited)
 
     if not actions:
-        if policy == "lookahead" and config.get("objective") == "P":
-            _, future_actions = self._life_future_actions(
-                now,
-                visited,
-            )
+        if "recovery_options" in config:
+            _, planned = self._life_future_actions(now, visited)
 
-            if not future_actions:
-                return (
-                    select_lookahead(
-                        self,
-                        now,
-                        visited,
-                        config,
-                        expected_yield=True,
-                    )
-                    if self._life_lookahead_actions(
-                        now,
-                        visited,
-                        expected_yield=True,
-                    )
-                    else None
+            if not planned:
+                epoch, recovered = recovery_future_actions(
+                    self, now, visited
                 )
 
-        if "recovery_options" in config:
-            _, planned_actions = self._life_future_actions(now, visited)
-
-            if not planned_actions:
-                epoch, recovery_actions = recovery_future_actions(self, now, visited)
-
-                if recovery_actions and epoch <= now + 1e-9:
+                if recovered and epoch <= now + 1e-9:
                     config["recovery_active"] = True
-                    return recovery_actions[0]
+                    return recovered[0]
 
         return None
 
-    if policy == "greedy":
-        return select_greedy_reference(actions, config)
+    epoch, actions = self._life_future_actions(now, visited)
 
-    if policy == "random":
-        return select_random_reference(actions, config)
-
-    if policy == "slsqp":
-        return select_slsqp_target(actions, config, visited)
-
-    return select_lookahead(self, now, visited, config)
+    return min(
+        actions[:config["beam_width"]],
+        key=lambda a: (
+            -a[3] / (epoch + a[2] - now),
+            -a[3],
+            a[0],
+            a[1],
+        ),
+    )

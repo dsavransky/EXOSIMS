@@ -963,455 +963,6 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         survey.Observatory.keepout.assert_called_once()
 
-    def test_life_lookahead_probability_coverage(self):
-        """Track complementary universes without double counting."""
-        survey, mode = self._make_life_scheduler()
-
-        survey.Observatory.settlingTime = 0.0 * u.day
-        mode["syst"]["ohTime"] = 0.0 * u.day
-        mode["timeMultiplier"] = 1.0
-
-        tk = survey.TimeKeeping
-        tk.missionStart = tk.currentTimeAbs.copy()
-        tk.missionLife = 2.25 * u.day
-        tk.missionPortion = 1.0
-        tk.OBendTimes = np.array([2.25]) * u.day
-
-        grid = np.arange(0.0, 2.5, 0.25)
-
-        survey.koTimes = tk.missionStart + grid * u.day
-
-        survey.koMaps["nuller"] = np.ones((4, grid.size), dtype=bool)
-
-        matrices = [
-            np.array([[1], [1], [np.inf], [np.inf]]) * u.day,
-            np.array([[1], [1], [np.inf], [np.inf]]) * u.day,
-            np.array([[np.inf], [np.inf], [1], [1]]) * u.day,
-            np.empty((4, 0)) * u.day,
-        ]
-
-        survey.Completeness.get_ppop_detection_times = Mock(
-            side_effect=lambda tl, sInd, mode: matrices[sInd]
-        )
-
-        for depth in (1, 2, 3):
-            with self.subTest(depth=depth):
-                survey.starVisits[:] = 0
-
-                tk.currentTimeNorm = 0.0 * u.day
-                tk.currentTimeAbs = tk.missionStart.copy()
-
-                survey.configure_life_chronological_policy(
-                    policy="lookahead",
-                    depth=depth,
-                    objective="P",
-                )
-
-                config = survey._life_lookahead_config
-
-                action = survey._life_lookahead_search(0.0, frozenset())
-
-                self.assertEqual(action[0], 0)
-
-                # Hypothetical search must not mutate mission state.
-                self.assertFalse(np.any(config["covered"]))
-                self.assertFalse(np.any(survey.starVisits))
-
-                _, sInd, exposure, _ = survey.next_target(None, mode)
-
-                self.assertEqual(sInd, 0)
-
-                np.testing.assert_array_equal(
-                    config["covered"],
-                    [True, True, False, False],
-                )
-
-                # Advance mock time by the executed observation.
-                tk.currentTimeNorm = exposure.copy()
-                tk.currentTimeAbs = tk.missionStart + exposure
-
-                actions = survey._life_lookahead_actions(
-                    exposure.to_value(u.day),
-                    frozenset({0}),
-                )
-
-                # Star B adds no probability; star C covers the rest.
-                self.assertEqual(
-                    {action[0] for action in actions},
-                    {2},
-                )
-
-                _, sInd, exposure, _ = survey.next_target(0, mode)
-
-                self.assertEqual(sInd, 2)
-
-                self.assertTrue(np.all(config["covered"]))
-
-                epoch, actions = survey._life_future_actions(2.0, frozenset({0, 2}))
-
-                self.assertIsNone(epoch)
-                self.assertEqual(actions, [])
-
-    def test_life_slsqp_secondary_allocation(self):
-        """Improve exact yield without losing probability coverage."""
-        from EXOSIMS.util.LIFEScheduling import (
-            exact_joint_probability,
-            refine_probability_allocation,
-        )
-
-        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
-
-        mode = {
-            "timeMultiplier": 1.0,
-            "syst": {"ohTime": 0.05 * u.day},
-        }
-
-        sim.TargetList = SimpleNamespace(
-            nStars=2,
-            filter_mode=mode,
-        )
-
-        sim.Observatory = SimpleNamespace(
-            settlingTime=0.05 * u.day,
-        )
-
-        sim.OpticalSystem = SimpleNamespace(
-            intCutoff=10.0 * u.day,
-        )
-
-        sim.Completeness = Mock()
-        sim.Completeness._continuous_completeness_config = None
-
-        thresholds = np.array(
-            [
-                [1.0, np.inf],
-                [np.inf, 1.0],
-            ]
-        )
-
-        initial = np.array([1.0, 1.0]) * u.day
-
-        weights = np.array([2.0, 1.0])
-
-        def statistics(intTimes, TL, sInds, mode, *, continuous):
-            days = intTimes.to_value(u.day)
-            w = weights[sInds]
-
-            if continuous:
-                expected = w * days
-            else:
-                expected = 0.5 * (days >= 1.0) + 0.5 * (sInds == 0) * (days >= 1.8)
-
-            return {
-                "expected_detections": expected,
-                "d_expected_detections_dt": w / u.day,
-            }
-
-        sim.Completeness.get_ppop_detection_statistics.side_effect = statistics
-
-        allocation = refine_probability_allocation(
-            sim,
-            3.2 * u.day,
-            mode,
-            initial,
-            thresholds,
-        ).to_value(u.day)
-
-        np.testing.assert_allclose(
-            allocation,
-            [2.0, 1.0],
-            atol=1e-8,
-            rtol=0,
-        )
-
-        self.assertEqual(
-            exact_joint_probability(allocation, thresholds),
-            1.0,
-        )
-
-        charged = allocation.sum() + 0.1 * np.count_nonzero(allocation)
-
-        self.assertLessEqual(charged, 3.2 + 1e-9)
-
-        np.testing.assert_array_equal(
-            initial.to_value(u.day),
-            [1.0, 1.0],
-        )
-
-        diagnostics = sim._life_slsqp_secondary_optimization
-
-        self.assertTrue(diagnostics["solver_attempted"])
-        self.assertTrue(diagnostics["solver_success"])
-        self.assertTrue(diagnostics["accepted"])
-
-        self.assertEqual(
-            diagnostics["reason"],
-            "accepted",
-        )
-
-        self.assertAlmostEqual(diagnostics["initial_probability"], 1.0)
-
-        self.assertAlmostEqual(diagnostics["candidate_probability"], 1.0)
-
-        self.assertAlmostEqual(diagnostics["initial_expected_yield"], 1.0)
-
-        self.assertAlmostEqual(diagnostics["candidate_expected_yield"], 1.5)
-
-        unchanged = refine_probability_allocation(
-            sim,
-            2.2 * u.day,
-            mode,
-            initial,
-            thresholds,
-        )
-
-        np.testing.assert_array_equal(
-            unchanged.to_value(u.day),
-            initial.to_value(u.day),
-        )
-
-        diagnostics = sim._life_slsqp_secondary_optimization
-
-        self.assertFalse(diagnostics["solver_attempted"])
-        self.assertFalse(diagnostics["accepted"])
-
-        self.assertEqual(
-            diagnostics["reason"],
-            "no_redistributable_time",
-        )
-
-    def test_life_slsqp_expected_yield_fallback(self):
-        """Preserve probability priority during dynamic optimization."""
-        survey, mode = self._make_life_scheduler()
-
-        survey.Observatory.settlingTime = 0.0 * u.day
-        mode["syst"]["ohTime"] = 0.0 * u.day
-        mode["timeMultiplier"] = 1.0
-
-        tk = survey.TimeKeeping
-        tk.missionStart = tk.currentTimeAbs.copy()
-        tk.missionLife = 5.0 * u.day
-        tk.missionPortion = 1.0
-        tk.OBendTimes = np.array([5.0]) * u.day
-
-        grid = np.arange(0.0, 5.25, 0.25)
-        survey.koTimes = tk.missionStart + grid * u.day
-
-        visible = np.ones((4, grid.size), dtype=bool)
-        visible[2, grid < 2.0] = False
-        survey.koMaps["nuller"] = visible
-
-        matrices = [
-            np.array([[1.0], [np.inf]]) * u.day,
-            np.array([[0.5], [np.inf]]) * u.day,
-            np.array([[np.inf], [1.0]]) * u.day,
-            np.empty((2, 0)) * u.day,
-        ]
-
-        survey.Completeness.get_ppop_detection_times = Mock(
-            side_effect=lambda tl, sInd, mode: matrices[sInd]
-        )
-
-        survey.configure_life_chronological_policy(
-            policy="lookahead",
-            objective="P",
-        )
-
-        config = survey._life_lookahead_config
-
-        config.update(
-            policy="slsqp",
-            slsqp_static_opt_times=False,
-            slsqp_n_bins=400,
-            slsqp_warm_allocation=np.array([1.0, 0.5, 1.0, 0.0]),
-            slsqp_eligible=np.array([True, True, True, False]),
-            slsqp_random_seed=42,
-        )
-
-        config["covered"][:] = [True, False]
-
-        def mock_refine(sim, budget, mode, initial, **kwargs):
-            return initial.copy()
-
-        with patch(
-            "EXOSIMS.util.LIFEScheduling.refine_life_slsqp",
-            side_effect=mock_refine,
-        ) as optimizer:
-
-            # A future probability improvement remains feasible.
-            action = survey._life_lookahead_search(0.0, frozenset({0}))
-
-            self.assertIsNone(action)
-
-            self.assertEqual(
-                optimizer.call_args.kwargs["objective"],
-                "P",
-            )
-
-            # Probability saturation permits expected-yield optimization.
-            config["covered"][:] = True
-
-            action = survey._life_lookahead_search(3.5, frozenset({0, 2}))
-
-            self.assertIsNotNone(action)
-            self.assertEqual(action[0], 1)
-            self.assertAlmostEqual(action[1], 0.5)
-
-            self.assertEqual(
-                optimizer.call_args.kwargs["objective"],
-                "E",
-            )
-
-            self.assertTrue(np.all(config["covered"]))
-            self.assertEqual(config["objective"], "P")
-
-            # Termination is valid after exhausting productive targets.
-            self.assertIsNone(survey._life_lookahead_search(4.25, frozenset({0, 1, 2})))
-
-    def test_life_lookahead_expected_yield_fallback(self):
-        """Preserve probability priority and continue with expected yield."""
-        survey, mode = self._make_life_scheduler()
-
-        survey.Observatory.settlingTime = 0.0 * u.day
-        mode["syst"]["ohTime"] = 0.0 * u.day
-        mode["timeMultiplier"] = 1.0
-
-        tk = survey.TimeKeeping
-        tk.missionStart = tk.currentTimeAbs.copy()
-        tk.missionLife = 5.0 * u.day
-        tk.missionPortion = 1.0
-        tk.OBendTimes = np.array([5.0]) * u.day
-
-        grid = np.arange(0.0, 5.25, 0.25)
-        survey.koTimes = tk.missionStart + grid * u.day
-
-        visible = np.ones((4, grid.size), dtype=bool)
-        visible[2, grid < 2.0] = False
-        survey.koMaps["nuller"] = visible
-
-        matrices = [
-            np.array([[1.0], [np.inf]]) * u.day,
-            np.array([[0.5], [np.inf]]) * u.day,
-            np.array([[np.inf], [1.0]]) * u.day,
-            np.empty((2, 0)) * u.day,
-        ]
-
-        survey.Completeness.get_ppop_detection_times = Mock(
-            side_effect=lambda tl, sInd, mode: matrices[sInd]
-        )
-
-        for depth in (1, 2, 3, 5):
-            with self.subTest(depth=depth):
-                survey.configure_life_chronological_policy(
-                    policy="lookahead",
-                    depth=depth,
-                    objective="P",
-                )
-
-                config = survey._life_lookahead_config
-                config["covered"][:] = [True, False]
-
-                # Probability remains improvable at a future epoch.
-                self.assertIsNone(survey._life_lookahead_search(0.0, frozenset({0})))
-
-                epoch, actions = survey._life_future_actions(0.0, frozenset({0}))
-
-                self.assertGreater(epoch, 0.0)
-                self.assertEqual({action[0] for action in actions}, {2})
-
-                # Once all universes are covered, continue with E.
-                config["covered"][:] = True
-
-                action = survey._life_lookahead_search(3.5, frozenset({0, 2}))
-
-                self.assertIsNotNone(action)
-                self.assertEqual(action[0], 1)
-                self.assertAlmostEqual(action[1], 0.5)
-
-                self.assertTrue(np.all(config["covered"]))
-                self.assertEqual(config["objective"], "P")
-
-                # No remaining productive targets.
-                self.assertIsNone(
-                    survey._life_lookahead_search(4.25, frozenset({0, 1, 2}))
-                )
-
-    def test_life_lookahead_closing_visibility_window(self):
-        """Verify that lookahead can preserve a closing visibility window."""
-        survey, mode = self._make_life_scheduler()
-
-        survey.Observatory.settlingTime = 0.0 * u.day
-        mode["syst"]["ohTime"] = 0.0 * u.day
-        mode["timeMultiplier"] = 1.0
-
-        tk = survey.TimeKeeping
-
-        tk.missionStart = tk.currentTimeAbs.copy()
-        tk.missionLife = 6.0 * u.day
-        tk.missionPortion = 1.0
-        tk.OBendTimes = np.array([6.0]) * u.day
-
-        grid = np.arange(0.0, 6.25, 0.25)
-
-        survey.koTimes = tk.missionStart + grid * u.day
-
-        visible = np.ones(
-            (4, grid.size),
-            dtype=bool,
-        )
-
-        # Star B becomes unavailable after day one.
-        visible[1, grid > 1.0] = False
-
-        survey.koMaps["nuller"] = visible
-
-        matrices = [
-            np.array([[2.0, 2.0, 2.0]]) * u.day,
-            np.array([[0.75]]) * u.day,
-            np.array([[3.0]]) * u.day,
-            np.empty((1, 0)) * u.day,
-        ]
-
-        survey.Completeness.get_ppop_detection_times = Mock(
-            side_effect=lambda tl, sInd, mode: matrices[sInd]
-        )
-
-        for depth, expected in ((1, 0), (2, 1), (3, 1), (5, 1)):
-            with self.subTest(depth=depth):
-                survey.configure_life_lookahead(
-                    depth=depth,
-                    beam_width=8,
-                )
-
-                action = survey._life_lookahead_search(
-                    0.0,
-                    frozenset(),
-                )
-
-                self.assertEqual(action[0], expected)
-
-                # Hypothetical search must not change mission state.
-                np.testing.assert_array_equal(
-                    survey.starVisits,
-                    np.zeros(4),
-                )
-
-                self.assertEqual(
-                    tk.currentTimeNorm,
-                    0.0 * u.day,
-                )
-
-        # The configured k=5 scheduler executes only its first decision.
-        _, sInd, exposure, slew = survey.next_target(
-            None,
-            mode,
-        )
-
-        self.assertEqual(sInd, 1)
-        self.assertAlmostEqual(exposure.to_value(u.day), 0.75)
-        self.assertEqual(slew, 0.0 * u.day)
-        self.assertEqual(survey.starVisits[1], 1)
-
     def test_full_life_chronological_lookahead(self):
         """Exercise chronological scheduling with native LIFE modules."""
         specs = make_full_life_mission_specs(self)
@@ -1429,27 +980,12 @@ class TestLIFESurveySimulation(unittest.TestCase):
         )
 
         configurations = (
-            ("greedy", 1, "E"),
-            ("lookahead", 1, "E"),
-            ("lookahead", 2, "E"),
-            ("lookahead", 3, "E"),
-            ("lookahead", 5, "E"),
-            ("lookahead", 1, "P"),
-            ("lookahead", 2, "P"),
-            ("lookahead", 3, "P"),
-            ("slsqp", 1, "E"),
-            ("slsqp", 1, "P"),
             ("ayo", 1, "E"),
             ("ayo", 1, "P"),
-            ("random", 1, "E"),
             ("linearj", 2, "E"),
             ("linearj", 2, "P"),
-            ("lifesimft_greedy", 1, "E"),
-            ("lifesimft_greedy", 1, "P"),
             ("lifesimft_greedy_window", 1, "E"),
             ("lifesimft_greedy_window", 1, "P"),
-            ("ayo_window", 1, "E"),
-            ("ayo_window", 1, "P"),
             ("slsqp_window", 1, "E"),
             ("slsqp_window", 1, "P"),
         )
@@ -1460,7 +996,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 tl = survey.TargetList
 
-                if policy in ("greedy", "random", "slsqp", "slsqp_window", "linearj"):
+                if policy in ("slsqp_window", "linearj"):
                     for sInd in range(tl.nStars):
                         matrix = survey.Completeness.get_ppop_detection_times(
                             tl,
@@ -1505,7 +1041,6 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                 if policy in (
                     "lifesimft_greedy_window",
-                    "ayo_window",
                     "slsqp_window",
                     "linearj",
                 ):
@@ -1614,136 +1149,6 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
                     previous_end = end
 
-    def test_life_slsqp_chronological_recovery(self):
-        """Recover additional targets while preserving objective priority."""
-        from EXOSIMS.util.LIFEScheduling import (
-            slsqp_recovery_actions,
-        )
-
-        survey, mode = self._make_life_scheduler()
-
-        survey.Observatory.settlingTime = 0.0 * u.day
-        mode["syst"]["ohTime"] = 0.0 * u.day
-        mode["timeMultiplier"] = 1.0
-
-        tk = survey.TimeKeeping
-        tk.missionStart = tk.currentTimeAbs.copy()
-        tk.missionLife = 5.0 * u.day
-        tk.missionPortion = 1.0
-        tk.OBendTimes = np.array([5.0]) * u.day
-
-        grid = np.arange(0.0, 5.25, 0.25)
-        survey.koTimes = tk.missionStart + grid * u.day
-
-        visible = np.ones((4, grid.size), dtype=bool)
-        visible[2, grid < 2.0] = False
-
-        survey.koMaps["nuller"] = visible
-
-        matrices = [
-            np.array([[1.0], [np.inf]]) * u.day,
-            np.array([[0.5], [np.inf]]) * u.day,
-            np.array([[np.inf], [1.0]]) * u.day,
-            np.array([[0.25], [np.inf]]) * u.day,
-        ]
-
-        survey.Completeness.get_ppop_detection_times = Mock(
-            side_effect=lambda tl, sInd, mode: matrices[sInd]
-        )
-
-        initial = np.array([1.0, 0.5, 0.0, 0.0]) * u.day
-
-        survey.optimize_life_expected_yield = Mock(return_value=initial)
-
-        with patch(
-            "EXOSIMS.util.LIFEScheduling.refine_probability_allocation",
-            return_value=initial,
-        ):
-            survey.configure_life_chronological_policy(
-                policy="slsqp",
-                objective="P",
-                recover_unused_time=True,
-            )
-
-        config = survey._life_lookahead_config
-
-        survey.starVisits[0] = 1
-        config["covered"][:] = [True, False]
-        config["recovery_covered"][:] = [True, False]
-
-        tk.currentTimeNorm = 1.0 * u.day
-        tk.currentTimeAbs = tk.missionStart + 1.0 * u.day
-
-        def mock_refine(sim, budget, mode, initial, **kwargs):
-            return initial.copy()
-
-        with patch(
-            "EXOSIMS.util.LIFEScheduling.refine_life_slsqp",
-            side_effect=mock_refine,
-        ):
-            # Wait for an excluded target that improves probability.
-            self.assertIsNone(survey._life_lookahead_search(1.0, frozenset({0})))
-
-            epoch, actions, recovered = slsqp_recovery_actions(
-                survey, 1.0, frozenset({0})
-            )
-
-            self.assertTrue(recovered)
-            self.assertGreater(epoch, 2.0)
-            self.assertEqual(actions[0][0], 2)
-
-            self.assertEqual(config["recovery_visits"], [])
-
-            # Verify that mission advancement uses the recovery epoch.
-            tk.allocate_time = Mock(return_value=True)
-            survey.defaultAddExoplanetObsTime = False
-
-            self.assertTrue(survey.advance_life_mission(mode))
-
-            wait_time = tk.allocate_time.call_args.args[0]
-
-            self.assertAlmostEqual(
-                wait_time.to_value(u.day),
-                epoch - 1.0,
-            )
-
-            tk.currentTimeNorm = epoch * u.day
-            tk.currentTimeAbs = tk.missionStart + epoch * u.day
-
-            _, sInd, exposure, _ = survey.next_target(None, mode)
-
-            self.assertEqual(sInd, 2)
-            self.assertTrue(np.all(config["covered"]))
-            self.assertTrue(np.all(config["recovery_covered"]))
-            self.assertEqual(len(config["recovery_visits"]), 1)
-
-            # Once saturated, retain primary SLSQP-E.
-            tk.currentTimeNorm = 3.5 * u.day
-            tk.currentTimeAbs = tk.missionStart + 3.5 * u.day
-
-            _, sInd, exposure, _ = survey.next_target(2, mode)
-
-            self.assertEqual(sInd, 1)
-            self.assertEqual(len(config["recovery_visits"]), 1)
-
-            # Recover another excluded target after exhaustion.
-            tk.currentTimeNorm = 4.25 * u.day
-            tk.currentTimeAbs = tk.missionStart + 4.25 * u.day
-
-            _, sInd, exposure, _ = survey.next_target(1, mode)
-
-            self.assertEqual(sInd, 3)
-            self.assertEqual(len(config["recovery_visits"]), 2)
-
-            self.assertIsNone(
-                survey._life_lookahead_search(4.75, frozenset({0, 1, 2, 3}))
-            )
-
-        np.testing.assert_array_equal(
-            config["planned_allocation"],
-            [1.0, 0.5, 0.0, 0.0],
-        )
-
     def test_life_static_probability_priority(self):
         """Prioritize marginal probability before expected yield."""
         from EXOSIMS.util.LIFEScheduling import (
@@ -1787,12 +1192,16 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         allocation = np.array([1.0, 0.5, 1.0, 0.0])
 
+        survey.Completeness._fit_detection_curves = Mock(
+            return_value={"probability_at_least_one": (None, None)}
+        )
+
         with patch(
-            "EXOSIMS.util.LIFEScheduling.allocate_greedy",
+            "EXOSIMS.util.LIFEScheduling.allocate_ayo",
             return_value=allocation,
         ):
             survey.configure_life_chronological_policy(
-                policy="lifesimft_greedy",
+                policy="ayo",
                 objective="P",
             )
 
@@ -1880,19 +1289,23 @@ class TestLIFESurveySimulation(unittest.TestCase):
             side_effect=lambda tl, sInd, mode: matrices[sInd]
         )
 
+        survey.Completeness._fit_detection_curves = Mock(
+            return_value={"probability_at_least_one": (None, None)}
+        )
+
         with patch(
-            "EXOSIMS.util.LIFEScheduling.allocate_greedy",
+            "EXOSIMS.util.LIFEScheduling.allocate_ayo",
             return_value=np.array([1.0, 0.0, 0.0, 0.0]),
         ):
             survey.configure_life_chronological_policy(
-                policy="lifesimft_greedy",
+                policy="ayo",
                 objective="P",
             )
 
             self.assertIsNone(survey._life_lookahead_search(0.0, frozenset()))
 
             survey.configure_life_chronological_policy(
-                policy="lifesimft_greedy",
+                policy="ayo",
                 objective="P",
                 recover_unused_time=True,
             )
@@ -1938,198 +1351,6 @@ class TestLIFESurveySimulation(unittest.TestCase):
             config["planned_allocation"],
             [1.0, 0.0, 0.0, 0.0],
         )
-
-    def test_lifesimft_greedy_objective_dispatch(self):
-        """Verify distinct E/P allocations through the scheduler interface."""
-        survey, mode = self._make_life_scheduler()
-
-        survey.Observatory.settlingTime = 0.0 * u.day
-        mode["syst"]["ohTime"] = 0.0 * u.day
-        mode["timeMultiplier"] = 1.0
-
-        tk = survey.TimeKeeping
-        tk.missionStart = tk.currentTimeAbs.copy()
-        tk.missionLife = 2.1 * u.day
-        tk.missionPortion = 1.0
-        tk.OBendTimes = np.array([2.1]) * u.day
-
-        grid = np.array([0.0, 1.0, 2.1])
-        survey.koTimes = tk.missionStart + grid * u.day
-
-        survey.koMaps["nuller"] = np.ones((4, grid.size), dtype=bool)
-
-        survey.TargetList.Name = np.array(["0", "1", "2", "3"])
-
-        survey.Completeness.PlanetPopulation = SimpleNamespace(get_ppop_star_id=int)
-
-        matrices = [
-            np.array([[1], [1], [np.inf], [np.inf]]) * u.day,
-            np.array([[1], [1], [np.inf], [np.inf]]) * u.day,
-            np.array([[np.inf], [np.inf], [1], [1]]) * u.day,
-            np.empty((4, 0)) * u.day,
-        ]
-
-        survey.Completeness.get_ppop_detection_times = Mock(
-            side_effect=lambda tl, sInd, mode: matrices[sInd]
-        )
-
-        for objective, expected in (
-            ("E", [0, 1]),
-            ("P", [0, 2]),
-        ):
-            with self.subTest(objective=objective):
-                survey.configure_life_chronological_policy(
-                    policy="lifesimft_greedy",
-                    objective=objective,
-                )
-
-                config = survey._life_lookahead_config
-
-                allocation = config["planned_allocation"]
-
-                np.testing.assert_array_equal(
-                    np.flatnonzero(allocation),
-                    expected,
-                )
-
-                self.assertLessEqual(allocation.sum(), 2.1)
-
-                action = survey._life_lookahead_search(
-                    0.0,
-                    frozenset(),
-                )
-
-                self.assertIn(action[0], expected)
-
-                self.assertAlmostEqual(action[1], allocation[action[0]])
-
-    def test_life_greedy_differs_from_lookahead_one(self):
-        """Distinguish completeness and yield-efficiency policies."""
-        survey, mode = self._make_life_scheduler()
-
-        tk = survey.TimeKeeping
-
-        tk.missionStart = tk.currentTimeAbs.copy()
-        tk.missionLife = 6.0 * u.day
-        tk.missionPortion = 1.0
-        tk.OBendTimes = np.array([6.0]) * u.day
-
-        grid = np.arange(0.0, 6.25, 0.25)
-
-        survey.koTimes = tk.missionStart + grid * u.day
-
-        survey.koMaps["nuller"] = np.ones(
-            (4, grid.size),
-            dtype=bool,
-        )
-
-        matrices = [
-            np.array(
-                [
-                    [1.0, 1.0, 1.0],
-                    [2.0, np.inf, np.inf],
-                ]
-            )
-            * u.day,
-            np.array([[2.0], [2.0]]) * u.day,
-            np.empty((2, 0)) * u.day,
-            np.empty((2, 0)) * u.day,
-        ]
-
-        survey.Completeness.get_ppop_detection_times = Mock(
-            side_effect=lambda tl, sInd, mode: matrices[sInd]
-        )
-
-        survey.configure_life_chronological_policy(
-            policy="greedy",
-        )
-
-        greedy = survey._life_lookahead_search(
-            0.0,
-            frozenset(),
-        )
-
-        config = survey._life_lookahead_config
-
-        np.testing.assert_allclose(
-            config["options"][0][0],
-            [1.0],
-        )
-
-        np.testing.assert_allclose(
-            config["options"][1][0],
-            [2.0],
-        )
-
-        self.assertEqual(greedy[0], 1)
-        self.assertAlmostEqual(greedy[1], 2.0)
-
-        next_greedy = survey._life_lookahead_search(
-            0.0,
-            frozenset({1}),
-        )
-
-        self.assertEqual(next_greedy[0], 0)
-        self.assertAlmostEqual(next_greedy[1], 1.0)
-        survey.configure_life_chronological_policy(
-            policy="lookahead",
-            depth=1,
-        )
-
-        lookahead = survey._life_lookahead_search(
-            0.0,
-            frozenset(),
-        )
-
-        self.assertEqual(greedy[0], 1)
-        self.assertEqual(lookahead[0], 0)
-
-        for _ in range(2):
-            survey.configure_life_chronological_policy(
-                policy="random",
-                random_seed=42,
-            )
-
-            config = survey._life_lookahead_config
-
-            np.testing.assert_allclose(
-                config["options"][0][0],
-                [1.0],
-            )
-
-            np.testing.assert_allclose(
-                config["options"][1][0],
-                [2.0],
-            )
-
-            action = survey._life_lookahead_search(
-                0.0,
-                frozenset(),
-            )
-
-            expected_star = min(
-                (0, 1),
-                key=lambda i: config["random_priority"][i],
-            )
-
-            self.assertEqual(action[0], expected_star)
-
-            self.assertAlmostEqual(
-                action[1],
-                survey.TargetList.int_tmin[expected_star].to_value(u.day),
-            )
-
-            if _ == 0:
-                first_action = action
-            else:
-                self.assertEqual(action, first_action)
-
-        np.testing.assert_array_equal(
-            survey.starVisits,
-            np.zeros(4),
-        )
-
-        self.assertEqual(tk.currentTimeNorm, 0.0 * u.day)
 
     def test_next_target_selection_bookkeeping(self):
         """Select a target without allocating observation time."""

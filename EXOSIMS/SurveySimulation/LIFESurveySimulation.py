@@ -494,26 +494,6 @@ class LIFESurveySimulation(SurveySimulation):
 
             config = self._life_lookahead_config
 
-            if (
-                config.get("policy") == "slsqp"
-                and not config.get("slsqp_static_opt_times", True)
-                and "recovery_options" in config
-            ):
-                epoch, actions, _ = scheduling.slsqp_recovery_actions(
-                    self,
-                    now,
-                    visited,
-                    commit=False,
-                )
-
-                if not actions or epoch <= now:
-                    return False
-
-                return TK.allocate_time(
-                    (epoch - now) * u.day,
-                    addExoplanetObsTime=(self.defaultAddExoplanetObsTime),
-                )
-
             policy = config.get("policy")
 
             if policy in scheduling.WINDOWED_POLICIES:
@@ -527,10 +507,7 @@ class LIFESurveySimulation(SurveySimulation):
                     addExoplanetObsTime=(self.defaultAddExoplanetObsTime),
                 )
 
-            if config["objective"] == "P" and (
-                policy in ("ayo", "lifesimft_greedy")
-                or (policy == "slsqp" and config.get("slsqp_static_opt_times", True))
-            ):
+            if config["objective"] == "P" and policy == "ayo":
                 epoch, actions, _ = scheduling.static_probability_actions(
                     self, now, visited
                 )
@@ -547,29 +524,6 @@ class LIFESurveySimulation(SurveySimulation):
                 now,
                 visited,
             )
-
-            dynamic_slsqp = policy == "slsqp" and not config.get(
-                "slsqp_static_opt_times", True
-            )
-
-            if (
-                not actions
-                and config.get("objective") == "P"
-                and (
-                    policy == "lookahead"
-                    or (
-                        dynamic_slsqp
-                        and not scheduling.slsqp_probability_gain_possible(
-                            self, now, visited
-                        )
-                    )
-                )
-            ):
-                epoch, actions = self._life_future_actions(
-                    now,
-                    visited,
-                    expected_yield=True,
-                )
 
             if not actions and "recovery_options" in config:
                 epoch, actions = scheduling.recovery_future_actions(self, now, visited)
@@ -833,7 +787,7 @@ class LIFESurveySimulation(SurveySimulation):
 
     def configure_life_chronological_policy(
         self,
-        policy="lookahead",
+        policy="lifesimft_greedy_window",
         depth=1,
         beam_width=8,
         random_seed=42,
@@ -1186,16 +1140,6 @@ class LIFESurveySimulation(SurveySimulation):
     def _life_future_actions(self, now, visited, covered=None, *, expected_yield=False):
         """Find the next feasible epoch, including forced waiting."""
         config = self._life_lookahead_config
-
-        if config.get("policy") == "slsqp" and not config.get(
-            "slsqp_static_opt_times", True
-        ):
-            return scheduling.slsqp_future_actions(
-                self,
-                now,
-                visited,
-                expected_yield=expected_yield,
-            )
 
         if expected_yield:
             covered = None

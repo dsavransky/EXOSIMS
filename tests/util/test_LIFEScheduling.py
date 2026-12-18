@@ -2,6 +2,17 @@
 
 import unittest
 
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import astropy.units as u
+from scipy.interpolate import PchipInterpolator
+
+from EXOSIMS.Completeness.LIFECompleteness import LIFECompleteness
+from EXOSIMS.SurveySimulation.LIFESurveySimulation import LIFESurveySimulation
+from EXOSIMS.util import LIFEScheduling as scheduling
+from EXOSIMS.util.LIFEScheduling import life_fixed_epsilon_times
+
 import numpy as np
 
 from EXOSIMS.util.LIFEScheduling import (
@@ -916,3 +927,244 @@ class TestLIFEWindowedScheduling(unittest.TestCase):
         assert not accept_saturated_probability_secondary(
             unsaturated, improved, matrices, thresholds
         )
+
+
+def _make_slsqp_test_sim():
+    sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
+    mode = {"timeMultiplier": 1.0, "syst": {"ohTime": 0.1 * u.day}}
+    sim.TargetList = SimpleNamespace(
+        nStars=2, filter_mode=mode, int_tmin=np.ones(2) * u.day
+    )
+    sim.Observatory = SimpleNamespace(settlingTime=0 * u.day)
+    sim.OpticalSystem = SimpleNamespace(intCutoff=3 * u.day)
+    thresholds = np.array([[0.5, np.inf], [np.inf, 0.5]])
+    sim.Completeness = Mock()
+    sim.Completeness._fit_detection_curves.side_effect = (
+        LIFECompleteness._fit_detection_curves
+    )
+    sim.Completeness.get_ppop_detection_times.side_effect = (
+        lambda TL, i, mode: thresholds[i, :, None] * u.day
+    )
+    return sim, mode, thresholds
+
+
+class TestLIFEBILPTimeout(unittest.TestCase):
+
+    def test_life_bilp_feasible_incumbent(self):
+        sim, mode, thresholds = _make_slsqp_test_sim()
+        real = scheduling.pywraplp.Solver
+
+        # Run a real CBC solve, then simulate the FEASIBLE return code. This
+        # tests acceptance/verification independently of machine-dependent timeouts.
+        class Proxy:
+            def __init__(self, *args):
+                self.inner = real(*args)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+            def Solve(self):
+                assert self.inner.Solve() == real.OPTIMAL
+                return real.FEASIBLE
+
+        for name in (
+            "CBC_MIXED_INTEGER_PROGRAMMING",
+            "OPTIMAL",
+            "FEASIBLE",
+            "INFEASIBLE",
+            "UNBOUNDED",
+            "ABNORMAL",
+            "NOT_SOLVED",
+        ):
+            setattr(Proxy, name, getattr(real, name))
+        self.enterContext(patch.object(scheduling.pywraplp, "Solver", Proxy))
+        t = sim.initialize_life_bilp(
+            2.2 * u.day, mode, objective="P", thresholds=thresholds
+        )
+        assert scheduling.exact_joint_probability(t.to_value(u.day), thresholds) == 1.0
+        row = sim._life_bilp_diagnostics[-1]
+        assert row["status"] == "FEASIBLE" and row["incumbent"] == 1.0
+        assert row["absolute_gap"] == 0.0
+        assert row["solve_seconds"] >= 0 and row["solve_cpu_seconds"] >= 0
+
+    def test_life_bilp_initialization_stops_at_exact_probability_upper_bound(self):
+        sim, mode, thresholds = _make_slsqp_test_sim()
+        t = sim.initialize_life_slsqp(
+            2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
+        )
+        assert scheduling.exact_joint_probability(t.to_value(u.day), thresholds) == 1.0
+        info = sim._life_slsqp_initialization
+        assert info["termination"] == "probability_saturated"
+        assert len(info["bilp_calls"]) == 1
+        assert info["initialization_limit_seconds"] == 300.0
+        assert sim._life_bilp_deadline is None
+
+    def test_life_bilp_deadline_rejects_new_solver(self):
+        sim, mode, thresholds = _make_slsqp_test_sim()
+        sim._life_bilp_deadline = scheduling.perf_counter() - 1.0
+        with self.assertRaises(scheduling._LIFEBILPDeadline):
+            sim.initialize_life_bilp(
+                2.2 * u.day, mode, objective="P", thresholds=thresholds
+            )
+
+    def test_life_initialization_retains_fixed_seed_when_search_deadline_reached(self):
+        sim, mode, thresholds = _make_slsqp_test_sim()
+        sim.TargetList.int_tmin = np.array([1.0, 0.01]) * u.day
+
+        def deadline(*args, **kwargs):
+            raise scheduling._LIFEBILPDeadline("test")
+
+        self.enterContext(patch.object(scheduling, "life_fixed_epsilon_times", deadline))
+        t = sim.initialize_life_slsqp(
+            2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
+        )
+        assert scheduling.exact_joint_probability(t.to_value(u.day), thresholds) == 0.5
+        assert sim._life_slsqp_initialization["termination"] == "time_budget"
+        assert sim._life_slsqp_initialization["selected_seed"] == "fixed_time"
+
+    def test_life_p_fixed_epsilon_solver_has_individual_time_limit(self):
+        sim, mode, thresholds = _make_slsqp_test_sim()
+        sim.initialize_life_bilp(
+            2.2 * u.day,
+            mode,
+            objective="P",
+            thresholds=thresholds,
+            reference_times=np.ones(2) * u.day,
+        )
+        assert sim._life_bilp_diagnostics[-1]["time_limit_seconds"] == 15.0
+        sim.initialize_life_bilp(
+            2.2 * u.day, mode, objective="P", thresholds=thresholds
+        )
+        assert sim._life_bilp_diagnostics[-1]["time_limit_seconds"] == 300.0
+
+    def test_life_p_epsilon_search_starts_inside_interval(self):
+        sim, mode, thresholds = _make_slsqp_test_sim()
+        sim.TargetList.int_tmin = np.array([1.0, 0.01]) * u.day
+        real = scheduling.life_fixed_epsilon_times
+        trials = []
+
+        def capture(curves, epsilon):
+            trials.append(epsilon)
+            return real(curves, epsilon)
+
+        self.enterContext(patch.object(scheduling, "life_fixed_epsilon_times", capture))
+        t = sim.initialize_life_slsqp(
+            2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
+        )
+        info = sim._life_slsqp_initialization
+        assert trials and 0.0 < trials[0] < info["epsilon_max_per_day"]
+        assert info["fixed_epsilon_p_solve_limit_seconds"] == 15.0
+        assert scheduling.exact_joint_probability(t.to_value(u.day), thresholds) >= 0.5
+        for row in info["bilp_calls"]:
+            if row["stage"] == "fixed_epsilon":
+                assert row["time_limit_seconds"] <= 15.0
+
+
+class TestLIFESLSQPInitialization(unittest.TestCase):
+
+    def test_fixed_epsilon_inverse_and_plateau(self):
+        curve = PchipInterpolator(
+            np.array([0.0, 1.0, 2.0, 3.0]) * 86400,
+            [0.0, 0.5, 1.0, 1.0],
+            extrapolate=False,
+        )
+        assert np.isclose(life_fixed_epsilon_times([curve], 0.0)[0], 2.0)
+        assert life_fixed_epsilon_times([curve], 10.0)[0] == 0.0
+        t = life_fixed_epsilon_times([curve], 0.25)[0]
+        assert 1.0 < t < 2.0
+        assert np.isclose(curve.derivative()(t * 86400) * 86400, 0.25)
+
+    def test_two_stage_seed_improves_empty_fixed_time_for_E_and_P(self):
+        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
+        mode = {"timeMultiplier": 1.0, "syst": {"ohTime": 0.1 * u.day}}
+        sim.TargetList = SimpleNamespace(
+            nStars=3, filter_mode=mode, int_tmin=np.full(3, 0.01) * u.day
+        )
+        sim.Observatory = SimpleNamespace(settlingTime=0.0 * u.day)
+        sim.OpticalSystem = SimpleNamespace(intCutoff=3.0 * u.day)
+        arrays = [
+            np.array([[0.4], [0.8], [np.inf], [np.inf]]),
+            np.array([[np.inf], [np.inf], [0.4], [0.8]]),
+            np.array([[2.8], [np.inf], [np.inf], [np.inf]]),
+        ]
+        comp = sim.Completeness = Mock()
+        comp._fit_detection_curves.side_effect = LIFECompleteness._fit_detection_curves
+        comp.get_ppop_detection_times.side_effect = (
+            lambda TL, i, mode: arrays[i] * u.day
+        )
+
+        def stats(t, TL, indices, mode, *, continuous):
+            assert not continuous
+            return {
+                "expected_detections": np.array(
+                    [
+                        np.sum(arrays[i] <= ti) / 4
+                        for ti, i in zip(t.to_value(u.day), indices)
+                    ]
+                )
+            }
+
+        comp.get_ppop_detection_statistics.side_effect = stats
+        thresholds = np.stack([a[:, 0] for a in arrays])
+        budget = 2.1 * u.day
+        for objective in ("E", "P"):
+            kw = dict(
+                objective=objective, thresholds=thresholds if objective == "P" else None
+            )
+            fixed = sim.initialize_life_bilp(budget, mode, **kw)
+            assert not np.any(fixed.value)
+            chosen = sim.initialize_life_slsqp(budget, mode, n_bins=100, **kw)
+            t = chosen.to_value(u.day)
+            assert t.sum() + 0.1 * np.count_nonzero(t) <= 2.1 + 1e-10
+            assert sim._life_slsqp_initialization["selected_seed"] == "fixed_epsilon"
+            assert sim._life_slsqp_initialization["selected_reward"] > 0
+            if objective == "P":
+                assert exact_joint_probability(t, thresholds) > 0
+
+
+class TestLIFESLSQPContinuous(unittest.TestCase):
+
+    def test_slsqp_all_targets_active_overhead_and_upstream_defaults(self):
+        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
+        mode = {"timeMultiplier": 2.0, "syst": {"ohTime": 0.125 * u.day}}
+        sim.TargetList = SimpleNamespace(nStars=3, filter_mode=mode)
+        sim.OpticalSystem = SimpleNamespace(intCutoff=10 * u.day)
+        sim.Observatory = SimpleNamespace(settlingTime=0.125 * u.day)
+        sim.initialize_life_slsqp = Mock(return_value=np.array([1.0, 1.0, 0.0]) * u.day)
+        sim.Completeness = Mock()
+        sim.Completeness._continuous_completeness_config = None
+        weights = np.array([1.0, 2.0, 10.0])
+
+        def statistics(times, TL, indices, mode, *, continuous):
+            days = times.to_value(u.day)
+            return {
+                "expected_detections": weights[indices] * (1 - np.exp(-days)),
+                "d_expected_detections_dt": weights[indices] * np.exp(-days) / u.day,
+            }
+
+        sim.Completeness.get_ppop_detection_statistics.side_effect = statistics
+
+        def fake_minimize(fun, x0, **kwargs):
+            np.testing.assert_array_equal(x0, [1.0, 1.0, 0.0])
+            assert len(kwargs["bounds"]) == 3
+            assert kwargs["options"] == {"maxiter": 60, "ftol": 1e-3}
+            assert kwargs["method"] == "SLSQP"
+            _, gradient = fun(np.array([1.0, 1.0, 0.0]))
+            assert gradient[2] == 0
+            assert gradient[0] < 0
+            constraint = kwargs["constraints"]["fun"]
+            np.testing.assert_allclose(constraint(np.array([1.0, 1.0, 0.0])), 2.0)
+            np.testing.assert_allclose(constraint(np.array([2.0, 0.0, 0.0])), 2.25)
+            np.testing.assert_allclose(constraint(np.array([1.0, 1.0, 1.0])), -0.25)
+            np.testing.assert_array_equal(
+                kwargs["constraints"]["jac"](x0), [-2.0, -2.0, -2.0]
+            )
+            # Verify a feasible optimizer output can include a formerly unselected target.
+            return SimpleNamespace(
+                success=True, x=np.array([0.0, 1.0, 2.0]), nit=1, message="test"
+            )
+
+        self.enterContext(patch.object(scheduling, "minimize", fake_minimize))
+        result = sim.optimize_life_expected_yield(6.5 * u.day, mode)
+        np.testing.assert_array_equal(result.to_value(u.day), [0.0, 1.0, 2.0])
+        assert sim._life_slsqp_optimization["n_variables"] == 3

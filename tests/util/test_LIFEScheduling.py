@@ -34,14 +34,15 @@ class TestLinearJJointProbability(unittest.TestCase):
     def test_previously_covered_universes(self):
         candidates = np.array([1, 2])
 
-        masks = np.array([
-            [1, 1, 1, 1, 0, 0],
-            [0, 0, 0, 0, 1, 1],
-        ], dtype=bool)
-
-        covered = np.array(
-            [1, 1, 1, 0, 0, 0], dtype=bool
+        masks = np.array(
+            [
+                [1, 1, 1, 1, 0, 0],
+                [0, 0, 0, 0, 1, 1],
+            ],
+            dtype=bool,
         )
+
+        covered = np.array([1, 1, 1, 0, 0, 0], dtype=bool)
 
         selected = linearj_joint_probability_choice(
             candidates,
@@ -56,11 +57,14 @@ class TestLinearJJointProbability(unittest.TestCase):
     def test_two_step_joint_probability(self):
         candidates = np.array([0, 1, 2])
 
-        masks = np.array([
-            [1, 1, 1, 1, 0, 0],
-            [1, 1, 0, 0, 1, 0],
-            [0, 0, 1, 1, 0, 1],
-        ], dtype=bool)
+        masks = np.array(
+            [
+                [1, 1, 1, 1, 0, 0],
+                [1, 1, 0, 0, 1, 0],
+                [0, 0, 1, 1, 0, 1],
+            ],
+            dtype=bool,
+        )
 
         selected = linearj_joint_probability_choice(
             candidates,
@@ -91,15 +95,19 @@ class TestLinearJFlexible(unittest.TestCase):
         ]
 
         _, visits, records, allocation = allocate_linearj_flexible(
-            reference, windows, matrices,
-            2.0, 0.0, 1.0, 1.0, "P",
+            reference,
+            windows,
+            matrices,
+            2.0,
+            0.0,
+            1.0,
+            1.0,
+            "P",
         )
 
         self.assertEqual([v.star for v in visits], [0, 2])
 
-        self.assertAlmostEqual(
-            records[-1]["mission_probability"], 5.0 / 6.0
-        )
+        self.assertAlmostEqual(records[-1]["mission_probability"], 5.0 / 6.0)
 
         self.assertAlmostEqual(allocation.sum(), 2.0)
 
@@ -119,8 +127,14 @@ class TestLinearJFlexible(unittest.TestCase):
         ]
 
         _, visits, records, allocation = allocate_linearj_flexible(
-            reference, windows, matrices,
-            2.0, 0.0, 1.0, 1.0, "E",
+            reference,
+            windows,
+            matrices,
+            2.0,
+            0.0,
+            1.0,
+            1.0,
+            "E",
         )
 
         self.assertEqual([v.star for v in visits], [0, 1])
@@ -1014,7 +1028,9 @@ class TestLIFEBILPTimeout(unittest.TestCase):
         def deadline(*args, **kwargs):
             raise scheduling._LIFEBILPDeadline("test")
 
-        self.enterContext(patch.object(scheduling, "life_fixed_epsilon_times", deadline))
+        self.enterContext(
+            patch.object(scheduling, "life_fixed_epsilon_times", deadline)
+        )
         t = sim.initialize_life_slsqp(
             2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
         )
@@ -1168,3 +1184,323 @@ class TestLIFESLSQPContinuous(unittest.TestCase):
         result = sim.optimize_life_expected_yield(6.5 * u.day, mode)
         np.testing.assert_array_equal(result.to_value(u.day), [0.0, 1.0, 2.0])
         assert sim._life_slsqp_optimization["n_variables"] == 3
+
+
+class TestLinearJRevisits(unittest.TestCase):
+    """Check independent information accumulation and marginal mission rewards."""
+
+    def test_quadrature_and_unique_planets(self):
+        previous = np.array([0.0, 16.0, 25.0])
+        total, new = scheduling.cumulative_detection(previous, [9.0, 9.0, 4.0], 5.0)
+        np.testing.assert_array_equal(total, [9.0, 25.0, 29.0])
+        np.testing.assert_array_equal(new, [False, True, False])
+        np.testing.assert_array_equal(previous, [0.0, 16.0, 25.0])
+
+    def test_repeated_visit_rewards_and_budget(self):
+        for objective in ("E", "P"):
+            with self.subTest(objective=objective):
+                _, visits, records, allocation = scheduling.allocate_linearj_revisits(
+                    np.array([1.0]),
+                    [np.array([[0.0, 6.0]])],
+                    [np.array([[2.0, 3.0], [2.0, np.inf]])],
+                    6.0,
+                    0.25,
+                    1.0,
+                    1.0,
+                    information=lambda i, start, exposure: np.array(
+                        [[13.0, 9.0], [13.0, 0.0]]
+                    ),
+                    snr=5.0,
+                    max_visits=4,
+                    revisit_delay=0.25,
+                    objective=objective,
+                )
+                self.assertEqual([v.star for v in visits], [0, 0, 0])
+                np.testing.assert_allclose(allocation, [3.0])
+                np.testing.assert_allclose(
+                    [r["expected_yield"] for r in records], [0.0, 1.0, 0.5]
+                )
+                np.testing.assert_allclose(
+                    [r["marginal_probability"] for r in records], [0.0, 1.0, 0.0]
+                )
+                self.assertTrue(
+                    all(
+                        b.departure >= a.end + 0.25 - 1e-10
+                        for a, b in zip(visits, visits[1:])
+                    )
+                )
+                self.assertLessEqual(visits[-1].end, 6.0)
+
+    def test_joint_probability_with_repeated_planet(self):
+        _, visits, records, _ = scheduling.allocate_linearj_revisits(
+            np.ones(2),
+            [np.array([[0.0, 1.0], [2.0, 3.0]]), np.array([[1.0, 2.0]])],
+            [np.ones((2, 1)), np.ones((2, 1))],
+            3.0,
+            0.0,
+            1.0,
+            1.0,
+            information=lambda i, start, exposure: (
+                np.array([[30.0], [0.0]]) if i == 0 else np.array([[0.0], [30.0]])
+            ),
+            snr=5.0,
+            max_visits=3,
+            objective="P",
+        )
+        self.assertEqual([v.star for v in visits], [0, 1])
+        self.assertEqual(records[-1]["mission_probability"], 1.0)
+
+    def test_planning_orbit_keeps_planet_identity(self):
+        """A quarter-period face-on circular orbit rotates by 90 degrees."""
+        from EXOSIMS.util.LIFEScheduling import planning_orbital_positions
+
+        system = {
+            "e": np.array([0.0, 0.0]),
+            "nu": np.array([0.0, 0.0]) * u.rad,
+            "Porb": np.array([4.0, 8.0]) * u.day,
+            "a": np.array([1.0, 2.0]) * u.AU,
+            "w": np.zeros(2) * u.rad,
+            "O": np.zeros(2) * u.rad,
+            "I": np.zeros(2) * u.rad,
+            "star_distance": np.ones(2) * u.pc,
+            "planet_sky_positions": np.array([[1.0, 0.0], [2.0, 0.0]]) * u.arcsec,
+        }
+        positions = planning_orbital_positions(system, 1.0).to_value(u.arcsec)
+        np.testing.assert_allclose(
+            positions, [[0.0, 1.0], [np.sqrt(2), np.sqrt(2)]], atol=1e-12
+        )
+        np.testing.assert_array_equal(
+            system["planet_sky_positions"].value, [[1.0, 0.0], [2.0, 0.0]]
+        )
+
+    def test_batched_planning_information_matches_reference(self):
+        """Verify native optical equivalence without remote catalog downloads."""
+        from EXOSIMS.Observatory.LIFEObservatory import LIFEObservatory
+        from EXOSIMS.OpticalSystem.LIFEOpticalSystem import LIFEOpticalSystem
+        from EXOSIMS.PlanetPhysicalModel.LIFEPlanetPhysicalModel import (
+            LIFEPlanetPhysicalModel,
+        )
+        from EXOSIMS.TargetList.LIFETargetList import LIFETargetList
+        from EXOSIMS.ZodiacalLight.LIFEZodiacalLight import LIFEZodiacalLight
+        from scipy.interpolate import LinearNDInterpolator
+
+        # Only the explicit optical evaluator is needed. Avoid the
+        # prototype constructors' unrelated Vega photometry downloads.
+        optical = LIFEOpticalSystem.__new__(LIFEOpticalSystem)
+        optical.pupilDiam = 3.0 * u.m
+        optical.pupilArea = np.pi * optical.pupilDiam**2 / 4
+        zodi = LIFEZodiacalLight.__new__(LIFEZodiacalLight)
+        zodi.zodi_intens_unit = u.W / (u.m**2 * u.sr * u.um)
+        zodi.zodi_intens_unit_photon = u.photon / (u.s * u.m**2 * u.um * u.sr)
+        zodi.load_zodi_wavelength_data()
+        zodi.load_zodi_spatial_data()
+        zodi.zodi_intensity_interp = LinearNDInterpolator(
+            zodi.zodi_points.value, zodi.zodi_values.value, fill_value=np.nan
+        )
+        base_mode = dict(
+            SNR=5.0,
+            lam=11 * u.um,
+            deltaLam=2 * u.um,
+            attenuation=0.6,
+            inst=dict(
+                name="LIFE-spectrometer",
+                Rs=33.3,
+                QE=lambda wl: np.full(wl.shape, 0.7) / u.photon,
+                idark=0.001 / u.s,
+                texp=100 * u.s,
+                sread=0.1,
+            ),
+            LIFE_background_method="fourier",
+            LIFE_local_zodi_method="analytic",
+            LIFE_fov_boundary="circle",
+            LIFE_fov_taper="none",
+        )
+        positions = LIFEObservatory.calculate_collector_positions(
+            np.array([0, 60, 120]) * u.deg,
+            nulling_baseline=20.0,
+            baseline_ratio=6.0,
+            nulling_baseline_range=None,
+            imaging_baseline_range=None,
+        )
+        context = dict(
+            temperature=288 * u.K,
+            position_angle=0 * u.rad,
+            nEZ=1.0,
+            collector_positions=positions,
+            sky_positions=None,
+            pixel_solid_angles=None,
+            detector_pixels_per_output=3.0,
+            rotation_fractions=np.array([0.0, 0.3, 0.7]),
+        )
+        tl = SimpleNamespace(
+            Name=["STAR_A"],
+            OpticalSystem=optical,
+            ZodiacalLight=zodi,
+            Teff=np.array([5772.0]) * u.K,
+            radius=np.array([1.0]) * u.solRad,
+            diameter=np.array([0.0009301]) * u.arcsec,
+            dist=np.array([10.0]) * u.pc,
+            L=np.ones(1),
+            life_reference_context=lambda *a: context.copy(),
+            blackbody_photon_flux_density=LIFETargetList.blackbody_photon_flux_density,
+        )
+
+        def system(count, dust):
+            """Construct one synthetic universe in stable planet order.
+
+            Args:
+                count (int): Number of planets.
+                dust (float): System-level exozodi abundance.
+
+            Returns:
+                dict: Physical and orbital arrays.
+            """
+            return {
+                "e": np.linspace(0, 0.1, count),
+                "nu": np.linspace(0.2, 0.8, count) * u.rad,
+                "Porb": np.linspace(40, 365, count) * u.day,
+                "a": np.linspace(0.3, 1, count) * u.AU,
+                "w": np.linspace(0.1, 0.3, count) * u.rad,
+                "O": np.linspace(0.2, 0.5, count) * u.rad,
+                "I": np.linspace(0.1, 0.7, count) * u.rad,
+                "star_distance": np.full(count, 10.0) * u.pc,
+                "planet_sky_positions": (
+                    np.column_stack(
+                        (np.linspace(0.03, 0.1, count), np.linspace(0.02, 0.06, count))
+                    )
+                    * u.arcsec
+                ),
+                "Tp": np.linspace(250, 330, count) * u.K,
+                "Rp": np.linspace(0.8, 1.7, count) * u.earthRad,
+                "nEZ": np.full(count, dust),
+            }
+
+        systems = [system(2, 3.0), system(0, 0.0), system(1, 0.0), system(2, 7.5)]
+        comp = LIFECompleteness.__new__(LIFECompleteness)
+        comp.PlanetPopulation = SimpleNamespace(
+            get_ppop_systems=lambda _: systems, get_ppop_star_id=lambda _: 0
+        )
+        comp.PlanetPhysicalModel = LIFEPlanetPhysicalModel
+
+        for method in ("hankel_log", "thin_rings"):
+            for local in ("mennesson", "darwinsim"):
+                mode = dict(
+                    base_mode,
+                    LIFE_exozodi_method=method,
+                    LIFE_local_zodi_model=local,
+                )
+                prepared = scheduling.BatchedPlanningStar(comp, tl, 0, mode)
+                for epoch in (None, 0.0, 5.0, 15.4):
+                    coordinates = ((90 + (epoch or 0)) * u.deg, 30 * u.deg)
+                    with self.subTest(method=method, local=local, epoch=epoch):
+                        direct = scheduling.planning_information_rate(
+                            comp, tl, 0, mode, coordinates, epoch=epoch
+                        )
+                        batched = prepared.rate(coordinates, epoch)
+                        self.assertEqual(batched.shape, direct.shape)
+                        np.testing.assert_allclose(
+                            batched, direct, rtol=1e-9, atol=1e-14
+                        )
+                        np.testing.assert_array_equal(batched[direct == 0], 0.0)
+
+    def test_repeated_dispatch_cursor(self):
+        visits = tuple(scheduling.Visit(0, t, t, t + 1, 1) for t in (0.0, 2.0))
+        cfg = dict(windowed_visits=visits, visit_cursor=1)
+        self.assertIs(scheduling.next_windowed_visit(cfg, {0}), visits[1])
+        cfg["visit_cursor"] = 2
+        self.assertIsNone(scheduling.next_windowed_visit(cfg, {0}))
+
+
+class TestGuidedTop3(unittest.TestCase):
+    """Fixed allocation refinement uses exact aligned mission objectives."""
+
+    def test_joint_mission_objective(self):
+        stars = [
+            SimpleNamespace(
+                universe_ids=np.arange(4),
+                counts=lambda t, e, s: np.array(
+                    [0, 0, 1, 0] if t < 1 else [1, 1, 0, 0]
+                ),
+            ),
+            SimpleNamespace(
+                universe_ids=np.arange(4), counts=lambda t, e, s: np.array([1, 1, 0, 0])
+            ),
+        ]
+        windows = [np.array([[0.0, 3.0]])] * 2
+        visits = scheduling.pack_window_order(
+            np.ones(2), [0, 1], windows, 3.0, 0.0, 1.0
+        )
+        for objective, expected in (("E", [1, 0]), ("P", [0, 1])):
+            plan, _, metrics, _ = scheduling.guided_swap_refinement(
+                visits, stars, windows, 3.0, snr=5.0, objective=objective
+            )
+            self.assertEqual([v.star for v in plan], expected)
+            self.assertEqual(
+                {v.star: v.exposure for v in visits}, {v.star: v.exposure for v in plan}
+            )
+            self.assertEqual(metrics["passes"], 3)
+
+    def test_three_feasible_trials_per_target_and_three_passes(self):
+        stars = [
+            SimpleNamespace(
+                universe_ids=np.arange(4), counts=lambda t, e, s: np.array([1, 0, 0, 1])
+            )
+            for _ in range(6)
+        ]
+        windows = [np.array([[0.0, 8.0]])] * 6
+        visits = scheduling.pack_window_order(
+            np.ones(6), list(range(6)), windows, 8.0, 0.0, 1.0
+        )
+        plan, _, metrics, _ = scheduling.guided_swap_refinement(
+            visits, stars, windows, 8.0, snr=5.0
+        )
+        self.assertEqual(plan, visits)
+        self.assertEqual(metrics["full_swap_trials"], 3 * 6 * 3)
+        self.assertEqual(metrics["accepted"], 0)
+        self.assertEqual(metrics["guide_nodes"], 3 * 6 * 17)
+
+    def test_cache_specs_preserve_physical_identity(self):
+        original = {
+            "missionLife": 1.0,
+            "cachedir": "/old",
+            "life_detection_cache_dir": "/old-static",
+            "completeness_specs": {"ppop_catalog": "planning.txt", "cachedir": "/old"},
+        }
+        current = {
+            "missionLife": 1.0,
+            "cachedir": "/new",
+            "life_detection_cache_dir": "/new-static",
+            "life_mgg_top3": True,
+            "completeness_specs": {"ppop_catalog": "planning.txt", "cachedir": "/new"},
+        }
+        scheduling._validate_specs(original, current)
+        current["completeness_specs"]["ppop_catalog"] = "different.txt"
+        with self.assertRaises(ValueError):
+            scheduling._validate_specs(original, current)
+
+    def test_native_rejected_order_not_accepted(self):
+        stars = [
+            SimpleNamespace(
+                universe_ids=np.arange(2),
+                counts=lambda t, e, s: np.array([0, 0] if t < 2 else [1, 1]),
+            ),
+            SimpleNamespace(
+                universe_ids=np.arange(2), counts=lambda t, e, s: np.array([1, 0])
+            ),
+        ]
+        windows = [np.array([[0.0, 5.0]])] * 2
+        visits = scheduling.pack_window_order(
+            np.array([1.0, 2.0]), [0, 1], windows, 5.0, 0.25, 1.0
+        )
+        plan, _, metrics, _ = scheduling.guided_swap_refinement(
+            visits,
+            stars,
+            windows,
+            5.0,
+            snr=5.0,
+            overhead=0.25,
+            native_check=lambda v: v.star != 0 or v.start < 2.0,
+        )
+        self.assertEqual(plan, visits)
+        self.assertGreater(metrics["native_rejections"], 0)
+        self.assertEqual(metrics["full_swap_trials"], 0)

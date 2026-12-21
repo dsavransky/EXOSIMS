@@ -1,5 +1,9 @@
 """Survey simulation interface for the LIFE nulling interferometer."""
 
+from copy import deepcopy
+import json
+from pathlib import Path
+
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import BarycentricMeanEcliptic
@@ -52,9 +56,212 @@ class LIFESurveySimulation(SurveySimulation):
             Enable inherited completeness diagnostic plots.
         debug_plot_path (str or None):
             Directory for diagnostic plots.
+        life_linearj_revisits (bool):
+            Enable cumulative LinearJ revisits, default True.
+        life_mgg_top3 (bool):
+            Enable three-pass Top3 MGG-W refinement, default True.
+        life_temporal_cache_dir (str or None):
+            Optional verified fixed-geometry temporal cache for MGG-W.
+        life_temporal_cache_config_hash (str or None):
+            Expected SHA-256 configuration fingerprint for that cache.
         **specs (dict):
             Configuration passed to the inherited EXOSIMS module.
+
+    Attributes:
+        life_linearj_revisits (bool): LinearJ revisit switch.
+        life_mgg_top3 (bool): MGG-W refinement switch.
+        life_temporal_cache_dir (str or None): Optional archived rate cache path.
+        life_temporal_cache_config_hash (str or None): Expected cache fingerprint.
     """
+
+    def __init__(
+        self,
+        scriptfile=None,
+        ntFlux=1,
+        nVisitsMax=5,
+        charMargin=0.15,
+        dt_max=1.0,
+        record_counts_path=None,
+        revisit_wait=None,
+        nokoMap=False,
+        nofZ=False,
+        cachedir=None,
+        defaultAddExoplanetObsTime=True,
+        find_known_RV=False,
+        include_known_RV=None,
+        make_debug_bird_plots=False,
+        debug_plot_path=None,
+        life_linearj_revisits=True,
+        life_mgg_top3=True,
+        life_temporal_cache_dir=None,
+        life_temporal_cache_config_hash=None,
+        **specs,
+    ):
+        # MissionSim expands JSON before constructing modules. Also honor
+        # the two switches when this implementation is constructed directly.
+        if scriptfile is not None:
+            path = Path(scriptfile)
+            if path.suffix.lower() == ".json":
+                direct = json.loads(path.read_text())
+            elif path.suffix.lower() in (".yaml", ".yml"):
+                import yaml
+
+                direct = yaml.safe_load(path.read_text())
+            else:
+                direct = {}
+            life_linearj_revisits = direct.get(
+                "life_linearj_revisits", life_linearj_revisits
+            )
+            life_mgg_top3 = direct.get("life_mgg_top3", life_mgg_top3)
+            if direct.get("life_temporal_cache_dir") is not None:
+                raise ValueError(
+                    "Configure an archived temporal cache through MissionSim."
+                )
+        for name, value in (
+            ("life_linearj_revisits", life_linearj_revisits),
+            ("life_mgg_top3", life_mgg_top3),
+        ):
+            if not isinstance(value, (bool, np.bool_)):
+                raise ValueError(f"{name} must be boolean.")
+        self.life_linearj_revisits = bool(life_linearj_revisits)
+        self.life_mgg_top3 = bool(life_mgg_top3)
+        if (life_temporal_cache_dir is None) != (
+            life_temporal_cache_config_hash is None
+        ):
+            raise ValueError(
+                "Specify both the temporal cache directory and config hash."
+            )
+        self.life_temporal_cache_dir = (
+            str(life_temporal_cache_dir)
+            if life_temporal_cache_dir is not None
+            else None
+        )
+        if life_temporal_cache_config_hash is not None and (
+            not isinstance(life_temporal_cache_config_hash, str)
+            or len(life_temporal_cache_config_hash) != 64
+            or any(c not in "0123456789abcdef" for c in life_temporal_cache_config_hash)
+        ):
+            raise ValueError("Temporal cache config hash must be a SHA-256 hex digest.")
+        self.life_temporal_cache_config_hash = life_temporal_cache_config_hash
+        parent = dict(
+            ntFlux=ntFlux,
+            nVisitsMax=nVisitsMax,
+            charMargin=charMargin,
+            dt_max=dt_max,
+            record_counts_path=record_counts_path,
+            revisit_wait=revisit_wait,
+            nokoMap=nokoMap,
+            nofZ=nofZ,
+            cachedir=cachedir,
+            defaultAddExoplanetObsTime=defaultAddExoplanetObsTime,
+            find_known_RV=find_known_RV,
+            include_known_RV=include_known_RV,
+            make_debug_bird_plots=make_debug_bird_plots,
+            debug_plot_path=debug_plot_path,
+        )
+        if self.life_temporal_cache_dir is not None and not isinstance(
+            specs.get("modules"), dict
+        ):
+            raise ValueError("Temporal cache requires MissionSim configuration.")
+        if self.life_temporal_cache_dir is not None and not getattr(
+            self, "_life_temporal_input_specs", None
+        ):
+            self._life_temporal_input_specs = deepcopy(
+                {**{k: v for k, v in specs.items() if k != "logger"}, **parent}
+            )
+        self._life_scheduling_config = None
+        self._life_snr_squared = None
+        super().__init__(scriptfile=scriptfile, **parent, **specs)
+        self._outspec.update(
+            life_linearj_revisits=self.life_linearj_revisits,
+            life_mgg_top3=self.life_mgg_top3,
+            life_temporal_cache_dir=self.life_temporal_cache_dir,
+            life_temporal_cache_config_hash=self.life_temporal_cache_config_hash,
+        )
+
+    def _life_native_visit(self, visit):
+        """Check a proposed visit against native keepout geometry.
+
+        Args:
+            visit (Visit): Proposed scheduled observation.
+
+        Returns:
+            bool: Whether its entire allocated science interval is visible.
+        """
+        cfg = self._life_scheduling_config
+        tk = self.TimeKeeping
+        n = self.TargetList.nStars
+        start = (tk.missionStart + visit.start * u.day).tai.mjd
+        end = (tk.missionStart + visit.end * u.day).tai.mjd
+        return (
+            self.keepout_filter(
+                np.array([visit.star]),
+                np.full(n, start),
+                np.full(n, end),
+                self.koMaps[cfg["mode"]["syst"]["name"]],
+            ).size
+            == 1
+        )
+
+    def _life_planning_rate(self, star, epoch, *, evolve, prepared=None):
+        """Evaluate planning-population information at a specified epoch.
+
+        Args:
+            star (int): Target-star index.
+            epoch (float): Mission time in days.
+            evolve (bool): Propagate independent planning orbits if True.
+            prepared (BatchedPlanningStar or None): Reusable physical planning inputs.
+
+        Returns:
+            numpy.ndarray: Squared SNR per day for each planning planet.
+        """
+        tl = self.TargetList
+        obs = self.Observatory
+        # Use the direct ephemeris path at the mission endpoint, where
+        # interpolation may not extend to the final fractional day.
+        previous = obs.has_earth_pos_interp
+        if epoch >= self._life_scheduling_config["grid"][-1] - 1e-8:
+            obs.has_earth_pos_interp = False
+        try:
+            coordinates = self.ZodiacalLight.get_life_local_zodi_coordinates(
+                obs,
+                tl,
+                star,
+                self.TimeKeeping.missionStart + epoch * u.day,
+            )
+        finally:
+            obs.has_earth_pos_interp = previous
+        if prepared is not None:
+            return prepared.rate(coordinates, epoch if evolve else None)
+        return scheduling.planning_information_rate(
+            self.Completeness,
+            tl,
+            star,
+            self._life_scheduling_config["mode"],
+            coordinates,
+            epoch=epoch if evolve else None,
+        )
+
+    def _life_planning_information(self, star, start, exposure, *, prepared=None):
+        """Integrate independent planning-planet information over a visit.
+
+        Args:
+            star (int): Target-star index.
+            start (float): Science exposure start in mission days.
+            exposure (float): Science exposure in days.
+            prepared (BatchedPlanningStar or None): Reusable physical planning inputs.
+
+        Returns:
+            numpy.ndarray: Integrated squared SNR in aligned universe/planet order.
+        """
+        dt = exposure / self.ntFlux
+        return sum(
+            self._life_planning_rate(
+                star, start + (k + 0.5) * dt, evolve=True, prepared=prepared
+            )
+            * dt
+            for k in range(self.ntFlux)
+        )
 
     def reset_sim(self, genNewPlanets=True, rewindPlanets=True, seed=None):
         """Reset a LIFE mission using fixed P-Pop realizations.
@@ -308,8 +515,8 @@ class LIFESurveySimulation(SurveySimulation):
             only after a target has been selected.
 
             Characterization, false alarms, and formation maneuvers are not modeled.
-            Experimental reserved revisit policies can repeat physical
-            observations; they do not use dynamic revisit completeness. Zero characterization times
+            LinearJ can reserve revisits using independent dynamic planning
+            completeness and cumulative per-planet squared SNR. Zero characterization times
             and statuses denote observations that were not performed.
 
             When no target is immediately eligible, the scheduler advances
@@ -392,6 +599,9 @@ class LIFESurveySimulation(SurveySimulation):
             DRM["det_time"] = det_intTime.to(u.day)
             DRM["det_status"] = detected
             DRM["det_SNR"] = det_SNR
+            schedule = getattr(self, "_life_scheduling_config", None)
+            if schedule is not None and schedule.get("linearj_revisits"):
+                DRM["det_visit_SNR"] = self._life_last_visit_snr.copy()
             DRM["det_fZ"] = det_fZ.to(self.fZ_unit)
             DRM["det_JEZ"] = det_JEZ.to(self.JEZ_unit)
             DRM["det_params"] = det_systemParams
@@ -1213,7 +1423,15 @@ class LIFESurveySimulation(SurveySimulation):
             raise RuntimeError("LIFE scheduling failed the native keepout check.")
 
         if "covered" in config:
-            config["covered"] |= config["coverage_thresholds"][sInd] <= exposure
+            if "temporal_counts" in config:
+                config["covered"] |= config["temporal_counts"][sInd] > 0
+            else:
+                config["covered"] |= config["coverage_thresholds"][sInd] <= exposure
+
+        if "visit_cursor" in config:
+            if self.starVisits[sInd] >= self.nVisitsMax:
+                raise RuntimeError("LinearJ exceeded the native visit limit.")
+            config["visit_cursor"] += 1
 
         if "recovery_covered" in config:
             config["recovery_covered"] |= (
@@ -1494,7 +1712,8 @@ class LIFESurveySimulation(SurveySimulation):
             zodiacal quantities are compatibility diagnostics only.
             Physical noise is calculated from spectral photon rates.
 
-            False alarms and revisit scheduling are not yet modeled.
+            False alarms are not modeled. Configured LinearJ revisits return
+            cumulative SNR and mark only the first threshold crossing.
             Empty planetary systems consume observation time normally
             and return empty per-planet detection arrays.
         """
@@ -1610,6 +1829,17 @@ class LIFESurveySimulation(SurveySimulation):
 
         snr = result["snr"]
         detected = (snr >= threshold).astype(int)
+        schedule = getattr(self, "_life_scheduling_config", None)
+        if schedule is not None and schedule.get("linearj_revisits"):
+            if getattr(self, "_life_snr_squared", None) is None:
+                self._life_snr_squared = np.zeros(SU.nPlans)
+            self._life_last_visit_snr = snr.copy()
+            cumulative, new = scheduling.cumulative_detection(
+                self._life_snr_squared[pInds], snr**2, threshold
+            )
+            self._life_snr_squared[pInds] = cumulative
+            snr = np.sqrt(cumulative)
+            detected = new.astype(int)
 
         system_params = result["system_params"]
 

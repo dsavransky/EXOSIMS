@@ -23,6 +23,68 @@ from tests.TestSupport.LIFE import make_full_life_mission_specs
 class TestLIFEMissionSim(unittest.TestCase):
     """Validate LIFE missions through the standard EXOSIMS API."""
 
+    def test_json_scheduler_refinements(self):
+        """Run both default-enabled policies through native JSON missions."""
+        specs = make_full_life_mission_specs(self)
+        specs.update(
+            forceStaticEphem=False,
+            missionStart=60634.0,
+            missionLife=(10.0 * u.day).to_value(u.year),
+            missionPortion=1.0,
+            ko_dtStep=1.0,
+            nokoMap=False,
+            nofZ=False,
+            seed=42,
+            nopar=True,
+            cherryPickStars=["STAR_A", "STAR_B", "STAR_C"],
+        )
+        path = Path(specs["cachedir"]) / "scheduler_refinements.json"
+        for policy in ("linearj", "mgg"):
+            for objective in ("E", "P"):
+                with self.subTest(policy=policy, objective=objective):
+                    path.write_text(json.dumps(specs))
+                    mission = MissionSim(scriptfile=str(path))
+                    survey = mission.SurveySimulation
+                    self.assertTrue(survey.life_linearj_revisits)
+                    self.assertTrue(survey.life_mgg_top3)
+                    if policy == "linearj":
+                        tl = survey.TargetList
+                        # Force feasible short reference exposures to exercise
+                        # repeated visits within the ten-day synthetic mission.
+                        # A synthetic detectable held-out planet ensures the
+                        # first-crossing bookkeeping is exercised physically.
+                        mission.SimulatedUniverse.Rp[:] = 3.0 * u.earthRad
+                        tl.int_tmin[:] = 0.0001 * u.day
+                        survey.intTimeFilterInds = np.arange(tl.nStars)
+                        survey.OpticalSystem.intCutoff = 0.00015 * u.day
+                    survey.configure_life_chronological_policy(
+                        policy=policy, objective=objective
+                    )
+                    config = survey._life_scheduling_config
+                    mission.run_sim()
+                    self.assertGreater(len(survey.DRM), 0)
+                    self.assertEqual(len(survey.DRM), len(config["windowed_visits"]))
+                    self.assertLessEqual(survey.TimeKeeping.currentTimeNorm, 10 * u.day)
+                    if policy == "mgg":
+                        self.assertEqual(config["mgg_top3_diagnostics"]["passes"], 3)
+                        self.assertTrue(np.all(survey.starVisits <= 1))
+                    else:
+                        self.assertTrue(np.any(survey.starVisits > 1))
+                        self.assertTrue(np.all(survey.starVisits <= survey.nVisitsMax))
+                        accum = np.zeros(mission.SimulatedUniverse.nPlans)
+                        found = set()
+                        for row in survey.DRM:
+                            ids = row["plan_inds"]
+                            accum[ids] += row["det_visit_SNR"] ** 2
+                            np.testing.assert_allclose(row["det_SNR"] ** 2, accum[ids])
+                            new = set(ids[row["det_status"] == 1])
+                            self.assertFalse(found & new)
+                            found.update(new)
+                        self.assertTrue(found)
+                        survey.reset_sim(genNewPlanets=False)
+                        self.assertIsNone(survey._life_snr_squared)
+                        self.assertIsNone(survey._life_scheduling_config)
+
     def test_full_life_mission_sim_initialization(self):
         """Initialize a LIFE mission through the standard EXOSIMS backbone."""
         specs = make_full_life_mission_specs(self)
@@ -818,6 +880,7 @@ class TestLIFEMissionSim(unittest.TestCase):
         # Execute the actual mission through the standard EXOSIMS API.
         mission.run_sim()
 
+        self.assertIsInstance(survey.DRM, list)
         self.assertEqual(len(survey.DRM), 2)
 
         empty, populated = survey.DRM
@@ -859,6 +922,7 @@ class TestLIFEMissionSim(unittest.TestCase):
         cumulative_observing_time = 0.0 * u.day
 
         for record in survey.DRM:
+            self.assertIn("det_mode", record)
             sInd = record["star_ind"]
             pInds = record["plan_inds"]
 

@@ -1,12 +1,26 @@
 """LIFE-specific scheduling and allocation algorithms."""
 
+from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
+import inspect
+import json
+import logging
+from pathlib import Path
 from time import perf_counter, process_time
 
 import astropy.units as u
+from astropy.coordinates import BarycentricMeanEcliptic
 import numpy as np
 from ortools.linear_solver import pywraplp
 from scipy.optimize import minimize, minimize_scalar
+
+from EXOSIMS.util.eccanom import eccanom
+from EXOSIMS.util.LIFEDetectionCache import (
+    LIFETemporalDetectionCache,
+    TemporalWindow,
+    file_sha256,
+)
 
 # ============================================================
 # Shared mission-wide detection objectives
@@ -2114,9 +2128,7 @@ def allocate_ayo(
 # ============================================================
 
 
-def linearj_joint_probability_choice(
-    candidates, masks, covered, first_visit, rng
-):
+def linearj_joint_probability_choice(candidates, masks, covered, first_visit, rng):
     """Select a LinearJ target using joint mission probability."""
     candidates = np.asarray(candidates, dtype=int)
     masks = np.asarray(masks, dtype=bool)
@@ -2190,10 +2202,7 @@ def allocate_linearj_flexible(
     ):
         raise ValueError("Invalid flexible LinearJ inputs.")
 
-    ws = [
-        np.asarray(w, dtype=float).reshape(-1, 2)
-        for w in windows
-    ]
+    ws = [np.asarray(w, dtype=float).reshape(-1, 2) for w in windows]
 
     n_universes = np.asarray(matrices[0]).shape[0]
 
@@ -2230,11 +2239,7 @@ def allocate_linearj_flexible(
 
     rng = np.random.default_rng(seed)
 
-    eligible = (
-        np.isfinite(reference)
-        & (reference > 0)
-        & (reference <= cutoff)
-    )
+    eligible = np.isfinite(reference) & (reference > 0) & (reference <= cutoff)
 
     now, old = 0.0, None
     results, records = [], []
@@ -2257,21 +2262,17 @@ def allocate_linearj_flexible(
         if not pool:
             break
 
-        departure = min(
-            start - overhead for start, _ in pool.values()
-        )
+        departure = min(start - overhead for start, _ in pool.values())
 
         pool_ids = np.array(list(pool), dtype=int)
 
-        reference_charge = (
-            overhead * len(pool_ids)
-            + multiplier * float(reference[pool_ids].sum())
+        reference_charge = overhead * len(pool_ids) + multiplier * float(
+            reference[pool_ids].sum()
         )
 
         share = max(
             0.0,
-            (budget - departure - reference_charge)
-            / (multiplier * len(pool_ids)),
+            (budget - departure - reference_charge) / (multiplier * len(pool_ids)),
         )
 
         actions = {}
@@ -2304,27 +2305,20 @@ def allocate_linearj_flexible(
                 float(t),
             )
 
-            reward[i] = (
-                np.searchsorted(thresholds[i], t, side="right")
-                / n_universes
-            )
+            reward[i] = np.searchsorted(thresholds[i], t, side="right") / n_universes
 
         denom = max(float(reward.max()), 1.0)
 
         candidates = np.array(
-            [
-                i for i, visit in actions.items()
-                if visit.departure <= departure + 1e-10
-            ],
+            [i for i, visit in actions.items() if visit.departure <= departure + 1e-10],
             dtype=int,
         )
 
         if objective == "P":
 
-            masks = np.array([
-                first_thresholds[i] <= actions[i].exposure
-                for i in candidates
-            ])
+            masks = np.array(
+                [first_thresholds[i] <= actions[i].exposure for i in candidates]
+            )
 
             if np.any(masks & ~covered[None, :]):
                 star = linearj_joint_probability_choice(
@@ -2338,14 +2332,24 @@ def allocate_linearj_flexible(
                 # Expected-yield fallback when no additional
                 # probability gain is currently possible.
                 star = _linearj_reference_cost_choice(
-                    candidates, old, counts,
-                    reward / denom, departure, budget, rng,
+                    candidates,
+                    old,
+                    counts,
+                    reward / denom,
+                    departure,
+                    budget,
+                    rng,
                 )
 
         else:
             star = _linearj_reference_cost_choice(
-                candidates, old, counts,
-                reward / denom, departure, budget, rng,
+                candidates,
+                old,
+                counts,
+                reward / denom,
+                departure,
+                budget,
+                rng,
             )
 
         visit = actions[star]
@@ -2365,23 +2369,23 @@ def allocate_linearj_flexible(
 
         results.append(visit)
 
-        records.append({
-            "star_index": star,
-            "departure_day": visit.departure,
-            "start_day": visit.start,
-            "end_day": visit.end,
-            "allocated_days": visit.exposure,
-            "reference_days": float(reference[star]),
-            "expected_yield": float(reward[star]),
-            "marginal_probability": marginal_p,
-            "mission_probability": float(np.mean(covered)),
-        })
+        records.append(
+            {
+                "star_index": star,
+                "departure_day": visit.departure,
+                "start_day": visit.start,
+                "end_day": visit.end,
+                "allocated_days": visit.exposure,
+                "reference_days": float(reference[star]),
+                "expected_yield": float(reward[star]),
+                "marginal_probability": marginal_p,
+                "mission_probability": float(np.mean(covered)),
+            }
+        )
 
         now, old = visit.end, star
 
-    charged = sum(
-        overhead + multiplier * v.exposure for v in results
-    )
+    charged = sum(overhead + multiplier * v.exposure for v in results)
 
     assert len(results) == np.count_nonzero(counts)
     assert charged <= budget + 1e-8
@@ -2390,10 +2394,632 @@ def allocate_linearj_flexible(
 
     effective = (
         float(allocation[selected].sum() / reference[selected].sum())
-        if selected.size else 1.0
+        if selected.size
+        else 1.0
     )
 
     return effective, tuple(results), records, allocation
+
+
+def planning_orbital_positions(system, epoch):
+    """Propagate independent P-Pop catalog orbits to a planning epoch.
+
+    Args:
+        system (dict): One catalog planetary system in stable row order.
+        epoch (float): Days since the initial catalog snapshot.
+
+    Returns:
+        astropy.units.Quantity: Projected planet positions in radians.
+
+    Notes:
+        Uses the catalog Keplerian periods, not the realized mission planets.
+        The initial rounded radius is retained at epoch zero.
+    """
+    if epoch == 0:
+        return system["planet_sky_positions"]
+    e = system["e"]
+    nu = system["nu"].to_value(u.rad)
+    E0 = 2 * np.arctan2(
+        np.sqrt(1 - e) * np.sin(nu / 2),
+        np.sqrt(1 + e) * np.cos(nu / 2),
+    )
+    M = E0 - e * np.sin(E0) + 2 * np.pi * epoch / system["Porb"].to_value(u.day)
+    E = eccanom(np.mod(M, 2 * np.pi), e)
+    nu = 2 * np.arctan2(
+        np.sqrt(1 + e) * np.sin(E / 2),
+        np.sqrt(1 - e) * np.cos(E / 2),
+    )
+    r = system["a"].to_value(u.AU) * (1 - e * np.cos(E))
+    arg = system["w"].to_value(u.rad) + nu
+    node = system["O"].to_value(u.rad)
+    ci = np.cos(system["I"].to_value(u.rad))
+    x = r * (np.cos(node) * np.cos(arg) - np.sin(node) * np.sin(arg) * ci)
+    y = r * (np.sin(node) * np.cos(arg) + np.cos(node) * np.sin(arg) * ci)
+    distance = system["star_distance"].to_value(u.pc)
+    return (np.column_stack((x / distance, y / distance)) * u.arcsec).to(u.rad)
+
+
+def planning_information_rate(comp, TL, sInd, mode, coordinates, epoch=None):
+    """Calculate per-planet squared-SNR rates over aligned planning universes.
+
+    Args:
+        comp (LIFECompleteness): Independent planning completeness module.
+        TL (TargetList): Planning target list.
+        sInd (int): Target index.
+        mode (dict): Detection mode.
+        coordinates (tuple): Solar-relative longitude and latitude quantities.
+        epoch (float or None): Catalog orbital epoch in days, or fixed geometry.
+
+    Returns:
+        numpy.ndarray: Squared SNR per day, with zero for missing planets.
+
+    Notes:
+        Reuse the reference population evaluator but supply epoch-specific
+        coordinates. Do not write to the fixed-reference detection cache.
+    """
+    pop = comp.PlanetPopulation
+    os = TL.OpticalSystem
+    systems = pop.get_ppop_systems(pop.get_ppop_star_id(TL.Name[sInd]))
+    wavelengths, widths = os.get_spectral_bins_from_mode(mode)
+    context = dict(TL.life_reference_context(TL, sInd, None, None, mode, None))
+    for key in ("temperature", "position_angle", "nEZ"):
+        context.pop(key)
+    context["local_zodi_longitude"], context["local_zodi_latitude"] = coordinates
+    stellar_spectrum = TL.blackbody_photon_flux_density(
+        wavelengths, TL.Teff[sInd], TL.radius[sInd], TL.dist[sInd]
+    )[0]
+    inputs = dict(
+        TL=TL,
+        sInd=int(sInd),
+        wavelengths=wavelengths,
+        bin_widths=widths,
+        stellar_angular_radius=TL.diameter[sInd] / 2,
+        stellar_spectral_flux=stellar_spectrum,
+        mode=mode,
+        **context,
+    )
+    universes = []
+    for system in systems:
+        if not np.allclose(
+            system["star_distance"].to_value(u.pc),
+            TL.dist[sInd].to_value(u.pc),
+            rtol=1e-4,
+            atol=1e-4,
+        ):
+            raise ValueError("P-Pop and TargetList stellar distances disagree.")
+        spectra = comp.PlanetPhysicalModel.get_thermal_spectrum(
+            wavelengths=wavelengths,
+            temperatures=system["Tp"],
+            radii=system["Rp"],
+            distances=system["star_distance"],
+        )
+        positions = system["planet_sky_positions"]
+        if epoch is not None and len(system["Rp"]):
+            positions = planning_orbital_positions(system, epoch)
+        universe = dict(planet_sky_positions=positions, planet_spectral_fluxes=spectra)
+        dust = np.asarray(system["nEZ"], dtype=float)
+        if dust.size:
+            if (
+                np.any(~np.isfinite(dust))
+                or np.any(dust < 0)
+                or not np.all(dust == dust[0])
+            ):
+                raise ValueError("P-Pop requires one unambiguous system-level nEZ.")
+            universe["nEZ"] = float(dust[0])
+        universes.append(universe)
+    times = comp.detection_times_from_evaluator(
+        os.get_life_reference_detection_metrics, inputs, universes, 1 * u.s
+    ).to_value(u.day)
+    return np.divide(
+        float(mode["SNR"]) ** 2,
+        times,
+        out=np.zeros_like(times),
+        where=np.isfinite(times) & (times > 0),
+    )
+
+
+class BatchedPlanningStar:
+    """Evaluate one star's independent planning planets in bounded batches.
+
+    Args:
+        comp (LIFECompleteness): Planning population and physical model.
+        TL (TargetList): Target catalog.
+        star (int): Target index.
+        mode (dict): Detection mode.
+
+    Attributes:
+        shape (tuple): Universe-by-planet matrix dimensions.
+
+    Notes:
+        The native photon-noise model is unchanged. Thermal spectra, stellar
+        leakage and detector rates are independent of epoch. The Kennedy
+        exozodiacal brightness is linear in the system-level dust abundance.
+        Planet shot noise includes companions in the same universe only.
+        This object is local to one planning invocation, never a disk cache.
+    """
+
+    def __init__(self, comp, TL, star, mode):
+        self._mode = mode
+        self._os = os = TL.OpticalSystem
+        pop = comp.PlanetPopulation
+        systems = pop.get_ppop_systems(pop.get_ppop_star_id(TL.Name[star]))
+        counts = np.array([len(s["Rp"]) for s in systems], dtype=int)
+        self.shape = (len(systems), int(counts.max(initial=0)))
+        self._groups = []
+        if not counts.any():
+            return
+
+        nonempty = [s for s in systems if len(s["Rp"])]
+        dust = []
+        for system in nonempty:
+            if not np.allclose(
+                system["star_distance"].to_value(u.pc),
+                TL.dist[star].to_value(u.pc),
+                rtol=1e-4,
+                atol=1e-4,
+            ):
+                raise ValueError("P-Pop and TargetList stellar distances disagree.")
+            values = np.asarray(system["nEZ"], dtype=float)
+            if (
+                not values.size
+                or np.any(~np.isfinite(values))
+                or np.any(values < 0)
+                or not np.all(values == values[0])
+            ):
+                raise ValueError("P-Pop requires one unambiguous system-level nEZ.")
+            dust.append(values[0])
+
+        self._system = {}
+        for key in (
+            "e",
+            "nu",
+            "Porb",
+            "a",
+            "w",
+            "O",
+            "I",
+            "star_distance",
+            "planet_sky_positions",
+            "Tp",
+            "Rp",
+        ):
+            first = nonempty[0][key]
+            if isinstance(first, u.Quantity):
+                self._system[key] = (
+                    np.concatenate([s[key].to_value(first.unit) for s in nonempty])
+                    * first.unit
+                )
+            else:
+                self._system[key] = np.concatenate([s[key] for s in nonempty])
+        self._dust = np.zeros(len(systems))
+        self._dust[counts > 0] = dust
+        offsets = np.r_[0, np.cumsum(counts)]
+        for count in np.unique(counts[counts > 0]):
+            rows = np.flatnonzero(counts == count)
+            indices = offsets[rows, None] + np.arange(count)
+            self._groups.append((rows, indices))
+
+        wl, widths = os.get_spectral_bins_from_mode(mode)
+        context = TL.life_reference_context(TL, star, None, None, mode, None)
+        positions = context["collector_positions"]
+        self._positions, self._wavelengths = positions, wl
+        self._rotation_fractions = context["rotation_fractions"]
+        if self._rotation_fractions is None:
+            self._rotation_fractions = np.full(len(positions), 1.0 / len(positions))
+        else:
+            self._rotation_fractions = np.asarray(self._rotation_fractions, dtype=float)
+            if (
+                self._rotation_fractions.shape != (len(positions),)
+                or not np.all(np.isfinite(self._rotation_fractions))
+                or np.any(self._rotation_fractions < 0)
+                or not np.isclose(self._rotation_fractions.sum(), 1, rtol=0, atol=1e-12)
+            ):
+                raise ValueError("Invalid rotation fractions.")
+        spectrum = TL.blackbody_photon_flux_density(
+            wl, TL.Teff[star], TL.radius[star], TL.dist[star]
+        )[0]
+        sl, sr = os.get_stellar_leakage_rates(
+            positions, wl, widths, TL.diameter[star] / 2, spectrum, mode
+        )
+        dark, read = os.get_detector_noise_rates(
+            wl, context["detector_pixels_per_output"], mode
+        )
+        self._background = (sl + sr + 2 * (dark + read)).to_value(1 / u.s)
+        flux = comp.PlanetPhysicalModel.get_thermal_spectrum(
+            wavelengths=wl,
+            temperatures=self._system["Tp"],
+            radii=self._system["Rp"],
+            distances=self._system["star_distance"],
+        )
+        self._incident = (
+            flux
+            * widths
+            * os.total_collecting_area
+            * mode["attenuation"]
+            * mode["inst"]["QE"](wl)
+        ).to_value(1 / u.s)
+        if not np.all(np.isfinite(self._incident) & (self._incident >= 0)):
+            raise ValueError("Invalid planning planet photon rates.")
+        self._zodi_inputs = dict(
+            zodiacal_light=TL.ZodiacalLight,
+            collector_positions=positions,
+            wavelengths=wl,
+            bin_widths=widths,
+            sky_positions=context["sky_positions"],
+            pixel_solid_angles=context["pixel_solid_angles"],
+            star_distance=TL.dist[star],
+            star_luminosity=TL.L[star],
+            nEZ=1.0,
+            mode=mode,
+        )
+        self._absolute_coordinates = None
+        if mode.get("LIFE_local_zodi_model", "mennesson") == "jwst":
+            ecliptic = TL.coords[star].transform_to(BarycentricMeanEcliptic())
+            self._absolute_coordinates = (ecliptic.lon, ecliptic.lat)
+
+    def rate(self, coordinates, epoch):
+        """Return aligned instantaneous squared SNR per day.
+
+        Args:
+            coordinates (tuple): Solar-relative longitude and latitude quantities.
+            epoch (float or None): Catalog orbital epoch in days; None fixes geometry.
+
+        Returns:
+            numpy.ndarray: Rates including zero-filled missing planet slots.
+        """
+        result = np.zeros(self.shape)
+        if not self._groups:
+            return result
+        longitude, latitude = coordinates
+        absolute_longitude = None
+        if self._absolute_coordinates is not None:
+            absolute_longitude, latitude = self._absolute_coordinates
+        zodi = self._os.get_life_zodiacal_rates(
+            **self._zodi_inputs,
+            local_zodi_longitude=longitude,
+            local_zodi_latitude=latitude,
+            absolute_longitude=absolute_longitude,
+        )
+        local = (zodi["local_left"] + zodi["local_right"]).to_value(1 / u.s)
+        exo = (zodi["exozodi_left"] + zodi["exozodi_right"]).to_value(1 / u.s)
+        sky = self._system["planet_sky_positions"]
+        if epoch is not None:
+            sky = planning_orbital_positions(self._system, epoch)
+
+        for rows, indices in self._groups:
+            count = indices.shape[1]
+            # Bound the intermediate transmission arrays by channel count.
+            batch = max(
+                1, 262144 // (len(self._positions) * len(self._wavelengths) * count)
+            )
+            for offset in range(0, len(rows), batch):
+                ids = rows[offset : offset + batch]
+                planets = indices[offset : offset + batch].ravel()
+                left, right, _ = self._os.get_transmission(
+                    self._positions,
+                    self._wavelengths,
+                    sky[planets],
+                    fov_taper=self._mode.get("LIFE_fov_taper", "none"),
+                )
+                shape = (len(self._positions), len(ids), count, -1)
+                pl = (left.value * self._incident[planets]).reshape(shape)
+                pr = (right.value * self._incident[planets]).reshape(shape)
+                variance = (
+                    (pl + pr).sum(axis=2)
+                    + (self._background + local)[:, None, :]
+                    + exo[:, None, :] * self._dust[ids][None, :, None]
+                )
+                squared = (pl - pr) ** 2
+                if (
+                    np.any(~np.isfinite(variance) | (variance < 0))
+                    or np.any(~np.isfinite(squared))
+                    or np.any((variance[:, :, None, :] == 0) & (squared > 0))
+                ):
+                    raise ValueError("Invalid planning signal or noise.")
+                # SNR squared = time * sum_r,lambda(f_r * signal^2 / variance).
+                np.divide(
+                    squared,
+                    variance[:, :, None, :],
+                    out=squared,
+                    where=variance[:, :, None, :] > 0,
+                )
+                result[ids, :count] = (
+                    squared * self._rotation_fractions[:, None, None, None]
+                ).sum(axis=(0, 3)) * 86400.0
+        return result
+
+
+def cumulative_detection(previous, information, snr):
+    """Combine independent visit information and identify first detections.
+
+    Args:
+        previous (numpy.ndarray): Previously accumulated squared SNR per planet.
+        information (numpy.ndarray): New independent squared SNR per planet.
+        snr (float): Detection threshold.
+
+    Returns:
+        tuple[numpy.ndarray, numpy.ndarray]: Cumulative squared SNR and first hits.
+    """
+    previous = np.asarray(previous, dtype=float)
+    information = np.asarray(information, dtype=float)
+    if (
+        previous.shape != information.shape
+        or not np.all(np.isfinite(previous))
+        or not np.all(np.isfinite(information))
+        or np.any(previous < 0)
+        or np.any(information < 0)
+        or not np.isfinite(snr)
+        or snr <= 0
+    ):
+        raise ValueError("Invalid visit information.")
+    total = previous + information
+    threshold = snr**2
+    return total, (previous < threshold) & (total >= threshold)
+
+
+def allocate_linearj_revisits(
+    reference,
+    windows,
+    matrices,
+    budget,
+    overhead,
+    multiplier,
+    cutoff,
+    *,
+    information,
+    snr,
+    max_visits,
+    revisit_delay=0.0,
+    objective="E",
+    seed=42,
+    native_check=None,
+):
+    """Allocate chronological LinearJ visits with dynamic marginal completeness.
+
+    Args:
+        reference (numpy.ndarray): Initial reference exposures, in days.
+        windows (list): Native keepout windows, in days.
+        matrices (list): Aligned planning-population threshold matrices.
+        budget (float): Mission duration in days.
+        overhead (float): Per-visit overhead in days.
+        multiplier (float): Allocated-time multiplier.
+        cutoff (float): Maximum science exposure per visit, in days.
+        information (callable): Per-star, start, exposure squared-SNR matrix.
+        snr (float): Detection threshold.
+        max_visits (int): Maximum number of visits per star.
+        revisit_delay (float or numpy.ndarray): Minimum delay after visit end in days.
+        objective (str): E or P, using marginal unique detections.
+        seed (int): Tie-breaking seed.
+        native_check (callable or None): Native visibility predicate for a visit.
+
+    Returns:
+        tuple: Reference allocation ratio, chronological visits, diagnostics, and
+        total exposure per star.
+
+    Notes:
+        Observations and rewards are planned exclusively from the independent
+        population. Revisit information is not inferred from the held-out DRM.
+        A zero immediate marginal gain may still build useful subthreshold SNR.
+        Each visit pays its own overhead. Cutoff applies to each visit.
+    """
+    reference = np.asarray(reference, dtype=float)
+    n = len(reference)
+    if (
+        not n
+        or len(windows) != n
+        or len(matrices) != n
+        or objective not in ("E", "P")
+        or not np.isfinite(budget)
+        or budget <= 0
+        or not np.isfinite(overhead)
+        or overhead < 0
+        or not np.isfinite(multiplier)
+        or multiplier < 1
+        or not np.isfinite(cutoff)
+        or cutoff <= 0
+        or not np.isfinite(snr)
+        or snr <= 0
+        or not isinstance(max_visits, (int, np.integer))
+        or max_visits < 0
+    ):
+        raise ValueError("Invalid LinearJ revisit inputs.")
+    n_universes = matrices[0].shape[0]
+    if not n_universes or any(
+        m.ndim != 2 or m.shape[0] != n_universes for m in matrices
+    ):
+        raise ValueError("Planning universes are not aligned.")
+    delay = np.broadcast_to(np.asarray(revisit_delay, dtype=float), (n,))
+    if np.any(~np.isfinite(delay)) or np.any(delay < 0):
+        raise ValueError("Invalid revisit delay.")
+    accumulated = [np.zeros_like(m, dtype=float) for m in matrices]
+    covered = np.zeros(n_universes, dtype=bool)
+    counts = np.zeros(n, dtype=int)
+    allocation = np.zeros(n)
+    available_after = np.zeros(n)
+    rng = np.random.default_rng(seed)
+    eligible = np.isfinite(reference) & (reference > 0) & (reference <= cutoff)
+    now, old = 0.0, None
+    visits, records = [], []
+    mission_e = 0.0
+    while np.any(eligible & (counts < max_visits)):
+        pool = {}
+        for i in np.flatnonzero(eligible & (counts < max_visits)):
+            # Fully detected target rows cannot provide additional reward.
+            if accumulated[i].size == 0:
+                continue
+            candidates_i = []
+            for lo, hi in windows[i]:
+                start = max(now + overhead, available_after[i] + overhead, lo)
+                limit = min(hi, budget)
+                capacity = (limit - start) / multiplier
+                if capacity >= reference[i] or (counts[i] > 0 and capacity > 1e-10):
+                    candidates_i.append((start, limit))
+            if candidates_i:
+                pool[int(i)] = candidates_i
+        if not pool:
+            break
+        # Preserve the original equal-share principle for feasible targets.
+        first_departure = min(options[0][0] - overhead for options in pool.values())
+        charge = overhead * len(pool) + multiplier * reference[list(pool)].sum()
+        share = max(0.0, (budget - first_departure - charge) / (multiplier * len(pool)))
+        actions, additions, masks = {}, {}, {}
+        reward, progress = np.zeros(n), np.zeros(n)
+        for i, options in pool.items():
+            for start, limit in options:
+                exposure = min(
+                    reference[i] + share, cutoff, (limit - start) / multiplier
+                )
+                end = start + multiplier * exposure
+                if end > limit:
+                    exposure = np.nextafter(exposure, 0.0)
+                    end = start + multiplier * exposure
+                if exposure <= 1e-10 or end > limit:
+                    continue
+                visit = Visit(i, start - overhead, start, end, exposure)
+                if native_check is not None and not native_check(visit):
+                    continue
+                total, new = cumulative_detection(
+                    accumulated[i], information(i, start, exposure), snr
+                )
+                # No reward, nor progress, for already-detected or missing planets.
+                increment = np.minimum(total, snr**2) - np.minimum(
+                    accumulated[i], snr**2
+                )
+                progress[i] = increment.sum() / (n_universes * snr**2)
+                if progress[i] <= 0:
+                    continue
+                actions[i], additions[i], masks[i] = visit, total, new.any(axis=1)
+                reward[i] = new.sum() / n_universes
+                break
+        if not actions:
+            break
+        departure = min(v.departure for v in actions.values())
+        candidates = np.array(
+            [i for i, v in actions.items() if v.departure <= departure + 1e-10]
+        )
+        if objective == "P" and any(np.any(masks[i] & ~covered) for i in candidates):
+            star = linearj_joint_probability_choice(
+                candidates,
+                np.array([masks[i] for i in candidates]),
+                covered,
+                old is None,
+                rng,
+            )
+        else:
+            # Use E as the secondary objective for saturated P. When there
+            # is no threshold crossing, use information progress to break ties.
+            values = reward if np.any(reward[candidates] > 0) else progress
+            star = _linearj_reference_cost_choice(
+                candidates,
+                old,
+                counts,
+                values / max(values.max(), 1.0),
+                departure,
+                budget,
+                rng,
+            )
+        visit = actions[star]
+        marginal_p = float(np.mean(masks[star] & ~covered))
+        covered |= masks[star]
+        accumulated[star] = additions[star]
+        counts[star] += 1
+        allocation[star] += visit.exposure
+        available_after[star] = visit.end + delay[star]
+        visits.append(visit)
+        mission_e += float(reward[star])
+        records.append(
+            {
+                "star_index": star,
+                "departure_day": visit.departure,
+                "start_day": visit.start,
+                "end_day": visit.end,
+                "allocated_days": visit.exposure,
+                "visit_number": int(counts[star]),
+                "mission_expected_yield": mission_e,
+                "reference_days": float(reference[star]),
+                "expected_yield": float(reward[star]),
+                "marginal_probability": marginal_p,
+                "mission_probability": float(covered.mean()),
+            }
+        )
+        now, old = visit.end, star
+        logging.getLogger(__name__).info(
+            "LinearJ visit %d: star %d, mission day %.3f/%.3f, E=%.6f, P=%.6f",
+            len(visits),
+            star,
+            now,
+            budget,
+            mission_e,
+            covered.mean(),
+        )
+    charged = sum(overhead + multiplier * v.exposure for v in visits)
+    if charged > budget + 1e-8:
+        raise RuntimeError("LinearJ revisit allocation exceeded budget.")
+    chosen = counts > 0
+    ratio = allocation[chosen].sum() / reference[chosen].sum() if chosen.any() else 1.0
+    return float(ratio), tuple(visits), records, allocation
+
+
+class LiveTemporalStar:
+    """Lazy fixed-orbit, time-varying zodiacal information for MGG swaps.
+
+    Args:
+        ss (LIFESurveySimulation): Initialized survey.
+        star (int): Target index.
+        windows (numpy.ndarray): Native visibility intervals, in days.
+        matrix (numpy.ndarray): Aligned reference planning thresholds.
+
+    Attributes:
+        universe_ids (numpy.ndarray): Planning universe identifiers.
+        windows (tuple): Interpolated temporal information windows.
+
+    Notes:
+        The live fallback uses the same 17-node fixed-geometry approximation
+        as the archived refinement design. Only selected stars are evaluated.
+    """
+
+    def __init__(self, ss, star, windows, matrix):
+        self.universe_ids = np.arange(matrix.shape[0])
+        self._survey = ss
+        self._star = star
+        self._windows = windows
+        self._shape = matrix.shape
+        self._rates = None
+
+    @property
+    def windows(self):
+        """Return interpolated rate windows, evaluating them on first use."""
+        if self._rates is None:
+            result = []
+            for lo, hi in self._windows:
+                times = np.linspace(lo, hi, 17)
+                rates = np.array(
+                    [
+                        self._survey._life_planning_rate(
+                            self._star, t, evolve=False
+                        ).ravel()
+                        / 86400.0
+                        for t in times
+                    ]
+                )
+                result.append(TemporalWindow(times, rates))
+            self._rates = tuple(result)
+        return self._rates
+
+    def counts(self, start, exposure, snr):
+        """Count planets above SNR threshold in each planning universe.
+
+        Args:
+            start (float): Science start in days.
+            exposure (float): Science exposure in days.
+            snr (float): Detection threshold.
+
+        Returns:
+            numpy.ndarray: Per-universe unique detection counts.
+        """
+        window = next(w for w in self.windows if w.times[0] <= start <= w.times[-1])
+        info = window.information(start, exposure).reshape(self._shape)
+        return np.count_nonzero(info >= snr**2, axis=1)
 
 
 def _linearj_reference_cost_choice(candidates, old, counts, reward, epoch, budget, rng):
@@ -2412,7 +3038,7 @@ def _linearj_reference_cost_choice(candidates, old, counts, reward, epoch, budge
         return int(rng.choice(best))
     if old not in nodes:
         nodes = np.append(nodes, old)
-    costs = (1 - reward[nodes]) - (counts[nodes] == 0) * (epoch / budget)**2
+    costs = (1 - reward[nodes]) - (counts[nodes] == 0) * (epoch / budget) ** 2
     costs = costs + (counts[nodes] == 0)  # not on revisit list yet
     A = np.broadcast_to(costs, (len(nodes), len(nodes))).copy()
     np.fill_diagonal(A, np.inf)
@@ -2482,9 +3108,7 @@ def configure_life_chronological_policy(
 
     if recover_unused_time:
         if policy != "ayo":
-            raise ValueError(
-                "Recovery is supported only for AYO."
-            )
+            raise ValueError("Recovery is supported only for AYO.")
 
         config["recovery_options"] = config["options"].copy()
         config["recovery_visits"] = []
@@ -2511,33 +3135,104 @@ def configure_life_chronological_policy(
     if policy == "linearj":
         sInds = np.arange(TL.nStars)
 
-        reference = self.calc_targ_intTime(
-            sInds,
-            self.TimeKeeping.currentTimeAbs
-            + np.full(TL.nStars, overhead) * u.day,
-            mode,
-        ).to_value(u.day).copy()
+        reference = (
+            self.calc_targ_intTime(
+                sInds,
+                self.TimeKeeping.currentTimeAbs + np.full(TL.nStars, overhead) * u.day,
+                mode,
+            )
+            .to_value(u.day)
+            .copy()
+        )
 
-        reference[
-            ~np.isin(sInds, self.intTimeFilterInds)
-        ] = np.nan
+        reference[~np.isin(sInds, self.intTimeFilterInds)] = np.nan
 
         windows = windows_from_keepout(
             config["grid"],
             self.koMaps[mode["syst"]["name"]],
         )
 
-        ratio, visits, records, allocation = allocate_linearj_flexible(
-            reference,
-            windows,
-            config["planning_matrices"],
-            budget,
-            overhead,
-            multiplier,
-            config["cutoff"],
-            objective=objective,
-            seed=random_seed,
-        )
+        if getattr(self, "life_linearj_revisits", True):
+            delay = (
+                0.0 if self.revisit_wait is None else self.revisit_wait.to_value(u.day)
+            )
+            # Reuse invariant optical inputs across candidate evaluations,
+            # and reuse exactly identical candidate exposures when possible.
+            prepared = {}
+            started = last_report = perf_counter()
+            evaluations = 0
+
+            @lru_cache(maxsize=256)
+            def information(star, start, exposure):
+                """Return one exact visit's integrated planning information.
+
+                Args:
+                    star (int): Target index.
+                    start (float): Science start in days.
+                    exposure (float): Science exposure in days.
+
+                Returns:
+                    numpy.ndarray: Aligned per-planet squared SNR.
+                """
+                nonlocal evaluations, last_report
+                if star not in prepared:
+                    prepared[star] = BatchedPlanningStar(comp, TL, star, mode)
+                result = self._life_planning_information(
+                    star, start, exposure, prepared=prepared[star]
+                )
+                evaluations += 1
+                now = perf_counter()
+                if now - last_report >= 15:
+                    logging.getLogger(__name__).info(
+                        "LinearJ planning: %d candidate evaluations, %d stars, %.1fs",
+                        evaluations,
+                        len(prepared),
+                        now - started,
+                    )
+                    last_report = now
+                return result
+
+            ratio, visits, records, allocation = allocate_linearj_revisits(
+                reference,
+                windows,
+                config["planning_matrices"],
+                budget,
+                overhead,
+                multiplier,
+                config["cutoff"],
+                objective=objective,
+                seed=random_seed,
+                information=information,
+                snr=float(mode["SNR"]),
+                max_visits=self.nVisitsMax,
+                revisit_delay=delay,
+                native_check=self._life_native_visit,
+            )
+            config["linearj_planning_diagnostics"] = dict(
+                evaluations=evaluations,
+                cache_hits=information.cache_info().hits,
+                stars=len(prepared),
+                seconds=perf_counter() - started,
+            )
+            information.cache_clear()
+            prepared.clear()
+            config["linearj_revisits"] = True
+            config["visit_cursor"] = 0
+            # The planning records carry the correct cumulative E/P rewards.
+            # Single-exposure coverage masks must not overwrite them.
+            config.pop("covered", None)
+        else:
+            ratio, visits, records, allocation = allocate_linearj_flexible(
+                reference,
+                windows,
+                config["planning_matrices"],
+                budget,
+                overhead,
+                multiplier,
+                config["cutoff"],
+                objective=objective,
+                seed=random_seed,
+            )
 
         config["windowed_visits"] = visits
         config["linearj_reference_times"] = reference
@@ -2562,6 +3257,46 @@ def configure_life_chronological_policy(
             cutoff=config["cutoff"],
             star_ids=[comp.PlanetPopulation.get_ppop_star_id(name) for name in TL.Name],
         )
+
+        if getattr(self, "life_mgg_top3", True) and visits:
+            if self.life_temporal_cache_dir is not None:
+                stars, fingerprint, _ = _load_temporal_planning(
+                    self,
+                    self._life_temporal_input_specs,
+                    self.life_temporal_cache_dir,
+                    expected_config_hash=self.life_temporal_cache_config_hash,
+                )
+                common = [
+                    intersect_windows(w, star.windows)
+                    for w, star in zip(windows, stars)
+                ]
+                config["temporal_cache_hash"] = fingerprint
+            else:
+                stars = tuple(
+                    LiveTemporalStar(self, i, w, m)
+                    for i, (w, m) in enumerate(
+                        zip(windows, config["planning_matrices"])
+                    )
+                )
+                common = windows
+            visits, _, metrics, trace = guided_swap_refinement(
+                visits,
+                stars,
+                common,
+                budget,
+                snr=float(mode["SNR"]),
+                objective=objective,
+                overhead=overhead,
+                multiplier=multiplier,
+                cutoff=config["cutoff"],
+                native_check=self._life_native_visit,
+            )
+            config["mgg_top3_diagnostics"] = metrics
+            config["mgg_top3_trace"] = trace
+            config["temporal_counts"] = {
+                v.star: stars[v.star].counts(v.start, v.exposure, float(mode["SNR"]))
+                for v in visits
+            }
 
         config["windowed_visits"] = visits
 
@@ -2634,8 +3369,8 @@ def configure_life_chronological_policy(
                     primary_bilp = self._life_bilp_diagnostics
 
                     try:
-                        candidate, candidate_visits, secondary_records = (
-                            solve_windowed("E")
+                        candidate, candidate_visits, secondary_records = solve_windowed(
+                            "E"
                         )
                         secondary_init = self._life_slsqp_initialization
                     finally:
@@ -2724,23 +3459,37 @@ def configure_life_chronological_policy(
         allocation.shape != (TL.nStars,)
         or np.any(~np.isfinite(allocation))
         or np.any(allocation < 0)
-        or np.any(allocation > config["cutoff"] + 1e-9)
+        or (
+            not config.get("linearj_revisits")
+            and np.any(allocation > config["cutoff"] + 1e-9)
+        )
     ):
         raise RuntimeError("Invalid LIFE allocation.")
 
-    charged = multiplier * np.sum(allocation) + overhead * np.count_nonzero(allocation)
+    if config.get("linearj_revisits"):
+        charged = sum(overhead + multiplier * v.exposure for v in visits)
+    else:
+        charged = multiplier * np.sum(allocation) + overhead * np.count_nonzero(
+            allocation
+        )
 
     if charged > budget + 1e-9:
         raise RuntimeError("LIFE allocation exceeded the budget.")
 
     config["planned_allocation"] = allocation.copy()
 
-    statistics = comp.get_ppop_detection_statistics(
-        allocation * u.day,
-        TL,
-        np.arange(TL.nStars),
-        mode,
-    )
+    if config.get("linearj_revisits"):
+        yields = np.zeros(TL.nStars)
+        for record in records:
+            yields[record["star_index"]] += record["expected_yield"]
+        statistics = {"expected_detections": yields}
+    else:
+        statistics = comp.get_ppop_detection_statistics(
+            allocation * u.day,
+            TL,
+            np.arange(TL.nStars),
+            mode,
+        )
 
     options = []
 
@@ -2872,10 +3621,13 @@ def static_probability_actions(self, now, visited):
 
 
 def next_windowed_visit(config, visited):
-    """Return the next unvisited reserved target."""
+    """Return the next reserved visit, respecting repeated visit order."""
+    if "visit_cursor" in config:
+        cursor = config["visit_cursor"]
+        visits = config["windowed_visits"]
+        return visits[cursor] if cursor < len(visits) else None
     return next(
-        (visit for visit in config["windowed_visits"]
-         if visit.star not in visited),
+        (visit for visit in config["windowed_visits"] if visit.star not in visited),
         None,
     )
 
@@ -2897,19 +3649,22 @@ def _select_life_action(self, now, visited):
         if now > visit.departure + 1e-9:
             raise RuntimeError("Visibility-aware scheduler missed a reserved visit.")
 
-        matrix = config["planning_matrices"][visit.star]
-
-        reward = float(np.count_nonzero(matrix <= visit.exposure) / matrix.shape[0])
-
-        if config["objective"] == "P":
-            marginal = mission_reward(
-                config["coverage_thresholds"][visit.star] <= visit.exposure,
-                "P",
-                config["covered"],
-            )
-
-            if marginal > 0:
-                reward = marginal
+        if config.get("linearj_revisits"):
+            record = config["linearj_diagnostics"][config["visit_cursor"]]
+            reward = record["expected_yield"]
+            if config["objective"] == "P" and record["marginal_probability"] > 0:
+                reward = record["marginal_probability"]
+        else:
+            if "temporal_counts" in config:
+                counts = config["temporal_counts"][visit.star]
+            else:
+                matrix = config["planning_matrices"][visit.star]
+                counts = np.count_nonzero(matrix <= visit.exposure, axis=1)
+            reward = mission_reward(counts)
+            if config["objective"] == "P":
+                marginal = mission_reward(counts, "P", config["covered"])
+                if marginal > 0:
+                    reward = marginal
 
         return (
             visit.star,
@@ -2922,9 +3677,7 @@ def _select_life_action(self, now, visited):
         raise ValueError("Invalid LIFE scheduling policy.")
 
     if config["objective"] == "P":
-        epoch, actions, recovered = static_probability_actions(
-            self, now, visited
-        )
+        epoch, actions, recovered = static_probability_actions(self, now, visited)
 
         if not actions or epoch > now + 1e-9:
             return None
@@ -2939,9 +3692,7 @@ def _select_life_action(self, now, visited):
             _, planned = self._life_future_actions(now, visited)
 
             if not planned:
-                epoch, recovered = recovery_future_actions(
-                    self, now, visited
-                )
+                epoch, recovered = recovery_future_actions(self, now, visited)
 
                 if recovered and epoch <= now + 1e-9:
                     config["recovery_active"] = True
@@ -2952,7 +3703,7 @@ def _select_life_action(self, now, visited):
     epoch, actions = self._life_future_actions(now, visited)
 
     return min(
-        actions[:config["ayo_candidate_limit"]],
+        actions[: config["ayo_candidate_limit"]],
         key=lambda a: (
             -a[3] / (epoch + a[2] - now),
             -a[3],
@@ -2960,3 +3711,441 @@ def _select_life_action(self, now, visited):
             a[1],
         ),
     )
+
+
+def intersect_windows(native, temporal):
+    """Intersect native closed keepout windows with cache science windows.
+
+    Args:
+        native (array-like): Native visibility intervals in mission days.
+        temporal (tuple): Cached temporal windows.
+
+    Returns:
+        numpy.ndarray: Nonempty intersections in mission days.
+    """
+    result = []
+    for a, b in np.asarray(native, dtype=float).reshape(-1, 2):
+        for w in temporal:
+            left, right = max(a, w.times[0]), min(b, w.times[-1])
+            if right > left:
+                result.append((left, right))
+    return np.array(result, dtype=float).reshape(-1, 2)
+
+
+_RUNTIME_KEYS = {
+    "verbose",
+    "logfile",
+    "loglevel",
+    "nopar",
+    "checkInputs",
+    "logger",
+    "seed",
+    "ppop_universe_id",
+    "LIFE_local_zodi_planning",
+    "life_temporal_cache_dir",
+    "life_temporal_cache_config_hash",
+    "life_mgg_top3",
+    "life_linearj_revisits",
+    "cachedir",
+    "life_detection_cache_dir",
+}
+
+
+def _validate_specs(original, current, inputs=None):
+    """Require archived input specs, apart from explicit run-only keys.
+
+    Duration and target-subset changes require separate geometry checks.
+    File-backed settings may move only when their content hashes agree.
+
+    Args:
+        original (dict): Archived mission inputs.
+        current (dict): Live mission inputs.
+        inputs (dict or None): Archived input file checksums.
+    """
+    from EXOSIMS.Prototypes.SurveySimulation import SurveySimulation
+
+    # The LIFE constructor explicitly forwards inherited defaults. Compare
+    # them by their effective values, not by whether JSON supplied each key.
+    defaults = {
+        k: p.default
+        for k, p in inspect.signature(SurveySimulation.__init__).parameters.items()
+        if k not in ("self", "scriptfile") and p.default is not inspect.Parameter.empty
+    }
+
+    def relevant(specs):
+        result = {k: v for k, v in specs.items() if k not in _RUNTIME_KEYS}
+        for key, value in defaults.items():
+            if key not in _RUNTIME_KEYS:
+                result.setdefault(key, value)
+        if "completeness_specs" in result:
+            result["completeness_specs"] = {
+                k: v
+                for k, v in result["completeness_specs"].items()
+                if k not in ("cachedir", "verbose")
+            }
+        if current.get("nopar") and "modules" in result:
+            # MissionSim may replace only the nonphysical ensemble driver.
+            result["modules"] = dict(result["modules"])
+            result["modules"].pop("SurveyEnsemble", None)
+        return result
+
+    original, current = deepcopy(original), deepcopy(current)
+    for key, entry in (inputs or {}).items():
+        if not key.startswith("specs."):
+            continue
+        parts = key.split(".")[1:]
+
+        def location(specs):
+            parent = specs
+            for part in parts[:-1]:
+                parent = parent[int(part) if isinstance(parent, list) else part]
+            leaf = int(parts[-1]) if isinstance(parent, list) else parts[-1]
+            return parent, leaf
+
+        try:
+            old, old_key = location(original)
+            live, live_key = location(current)
+            path = Path(live[live_key]).expanduser()
+            digest = entry["sha256"]
+            if not path.is_file() or file_sha256(path) != digest:
+                raise ValueError(f"Temporal input content differs: {key}.")
+        except (KeyError, IndexError, TypeError, OSError) as exc:
+            raise ValueError(f"Temporal input unavailable: {key}.") from exc
+        old[old_key] = live[live_key] = digest
+
+    if relevant(original) != relevant(current):
+        a, b = relevant(original), relevant(current)
+        changed = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+        raise ValueError("Temporal cache mission specs differ: " + ", ".join(changed))
+
+
+def _load_temporal_planning(
+    ss, current_specs, directory, *, expected_config_hash, progress=None
+):
+    """Bind a verified temporal cache to a survey's planning inputs.
+
+    Args:
+        ss (LIFESurveySimulation): Initialized survey.
+        current_specs (dict): Current input configuration.
+        directory (str or pathlib.Path): Cache root.
+        expected_config_hash (str): Expected archive fingerprint.
+        progress (callable or None): Optional progress callback.
+
+    Returns:
+        tuple: Ordered temporal stars, verified cache fingerprint and callback.
+    """
+    tl = ss.TargetList
+    cache = LIFETemporalDetectionCache(
+        directory,
+        expected_config_hash=expected_config_hash,
+        max_loaded_stars=max(1, int(tl.nStars)),
+    )
+    cache.validate_physics()
+    cache.geometry_support(tl.Name, ss.TimeKeeping.missionLife.to_value(u.day))
+    original = json.loads((cache.directory / "input_specs.json").read_text())
+    current_specs = dict(current_specs)
+    # The full catalog and geometry identities are verified independently.
+    # Only the mission horizon and explicit target selection may differ.
+    for key in ("missionLife", "cherryPickStars"):
+        current_specs.pop(key, None)
+        original.pop(key, None)
+    _validate_specs(original, current_specs, cache.provenance["inputs"])
+
+    import astropy
+    import scipy
+    import sys
+
+    versions = cache.provenance["versions"]
+    if (
+        sys.version.split()[0] != versions["python"].split()[0]
+        or np.__version__ != versions["numpy"]
+        or astropy.__version__ != versions["astropy"]
+        or scipy.__version__ != versions["scipy"]
+    ):
+        raise ValueError("Temporal cache dependency versions differ.")
+    pop = ss.Completeness.PlanetPopulation
+    catalog = getattr(tl, "StarCatalog", None)
+    catalog_hash = getattr(catalog, "_outspec", {}).get("catalog_sha256")
+    if catalog_hash is None:
+        catalog_hash = file_sha256(current_specs["catalogpath"])
+    if (
+        pop.ppop_sha256 != cache.population_sha256
+        or pop.ppop_total_universes != cache.n_universes
+        or catalog_hash != cache.catalog_sha256
+        or tl.filter_mode.get("LIFE_local_zodi_model")
+        != cache.provenance["local_zodi_model"]
+    ):
+        raise ValueError(
+            "Live population, catalog or zodiacal model differs from cache."
+        )
+    ids = [pop.get_ppop_star_id(name) for name in tl.Name]
+    if len(set(ids)) != len(ids) or not set(ids) <= set(cache.star_ids):
+        raise ValueError(
+            "Live target identity missing or duplicated in temporal cache."
+        )
+    stars = tuple(cache.load(sid, name=str(name)) for sid, name in zip(ids, tl.Name))
+    return stars, cache.config_hash, progress
+
+
+def guided_swap_refinement(
+    visits,
+    stars,
+    windows,
+    budget,
+    *,
+    snr,
+    objective="E",
+    overhead=0.0,
+    multiplier=1.0,
+    cutoff=np.inf,
+    native_check=None,
+    progress=None,
+):
+    """Keep each target/exposure fixed; test a bounded set of order exchanges.
+
+    Args:
+        visits (tuple): Original chronological visits.
+        stars (tuple or list): Aligned temporal-count providers in target order.
+        windows (list): Intersections of native keepout and rate support.
+        budget (float): Mission duration in days.
+        snr (float): Detection threshold.
+        objective (str): E or P; P uses E as a secondary objective.
+        overhead (float): Overhead per observation in days.
+        multiplier (float): Allocated-time multiplier.
+        cutoff (float): Maximum science exposure per visit in days.
+        native_check (callable or None): Verify a proposed visit's native keepout.
+        progress (callable or None): Optional refinement-progress callback.
+
+    Returns:
+        tuple: Refined visit sequence, aligned universe counts, diagnostics and trace.
+
+    Notes:
+        Guide by the selected target's marginal reward at repacked starts;
+        score at most three native-feasible swaps per target for three passes.
+        Accept only strict improvement of the exact aligned mission counts.
+    """
+    top_k, passes = 3, 3
+    if objective not in ("E", "P"):
+        raise ValueError("Unsupported guided refinement configuration.")
+    if (
+        not np.isfinite(budget)
+        or budget <= 0
+        or not np.isfinite(snr)
+        or snr <= 0
+        or not np.isfinite(overhead)
+        or overhead < 0
+        or not np.isfinite(multiplier)
+        or multiplier < 1
+        or np.isnan(cutoff)
+        or cutoff <= 0
+    ):
+        raise ValueError("Invalid physical constraints.")
+    if not stars or len(stars) != len(windows):
+        raise ValueError("Star/window mismatch.")
+    n = len(stars[0].universe_ids)
+    if n == 0 or any(not np.array_equal(s.universe_ids, np.arange(n)) for s in stars):
+        raise ValueError("Unaligned planning universes.")
+    windows = tuple(np.asarray(w, dtype=float).reshape(-1, 2) for w in windows)
+    if any(
+        np.any(~np.isfinite(w))
+        or np.any(w[:, 0] < 0)
+        or np.any(w[:, 1] <= w[:, 0])
+        or np.any(w[1:, 0] < w[:-1, 1])
+        for w in windows
+    ):
+        raise ValueError("Invalid visibility windows.")
+    plan = tuple(visits)
+    exposure = np.zeros(len(stars))
+    metrics = dict(
+        passes=passes,
+        top_k=top_k,
+        attempted_targets=0,
+        guide_nodes=0,
+        pack_calls=0,
+        feasible_guides=0,
+        full_swap_trials=0,
+        native_rejections=0,
+        accepted=0,
+        shifted_visit_scores=0,
+        integrations=0,
+        guide_seconds=0.0,
+        pack_seconds=0.0,
+        integration_seconds=0.0,
+        scoring_seconds=0.0,
+    )
+    start_clock = perf_counter()
+
+    def validate(plan, check_native=False):
+        seen = set()
+        previous = 0.0
+        for v in plan:
+            if (
+                v.star in seen
+                or not 0 <= v.star < len(stars)
+                or not all(
+                    np.isfinite(x) for x in (v.departure, v.start, v.end, v.exposure)
+                )
+                or v.exposure <= 0
+                or v.exposure > cutoff
+                or v.departure < previous - 1e-10
+                or v.end > budget
+                or abs(v.start - v.departure - overhead) > 1e-10
+                or abs(v.end - v.start - multiplier * v.exposure) > 1e-10
+                or not np.any(
+                    (windows[v.star][:, 0] <= v.start)
+                    & (v.end <= windows[v.star][:, 1])
+                )
+            ):
+                raise ValueError("Infeasible or repeated visit.")
+            if check_native and native_check is not None and not native_check(v):
+                raise ValueError("Native keepout rejected visit.")
+            seen.add(v.star)
+            previous = v.end
+
+    validate(plan, True)
+    for v in plan:
+        exposure[v.star] = v.exposure
+
+    def score(v):
+        ts = perf_counter()
+        c = np.asarray(stars[v.star].counts(v.start, v.exposure, snr))
+        metrics["integrations"] += 1
+        metrics["integration_seconds"] += perf_counter() - ts
+        if c.shape != (n,) or c.dtype.kind not in "iu" or np.any(c < 0):
+            raise ValueError("Invalid universe counts.")
+        return c.astype(np.int64, copy=False)
+
+    def key(total):
+        e = int(total.sum())
+        p = int(np.count_nonzero(total))
+        return (e,) if objective == "E" else (p, e)
+
+    rows = {v.star: score(v) for v in plan}
+    total = sum(rows.values(), np.zeros(n, dtype=np.int64))
+    initial = key(total)
+    trace = []
+    for pass_no in range(1, passes + 1):
+        order = [v.star for v in plan]
+        pass_accepts = 0
+        for sid in order:
+            metrics["attempted_targets"] += 1
+            tg = perf_counter()
+            pos = next(i for i, v in enumerate(plan) if v.star == sid)
+            starts = np.array([v.start for v in plan])
+            old_total = total - rows[sid]
+            partners = set()
+            # Sample the feasible START interval, not instantaneous zodi alone.
+            # Project each sample onto the nearest other occupied science start.
+            other = np.array([i for i in range(len(plan)) if i != pos], dtype=int)
+            if other.size:
+                for a, b in windows[sid]:
+                    lo = max(float(a), overhead)
+                    hi = min(float(b), budget) - multiplier * exposure[sid]
+                    if hi < lo:
+                        continue
+                    for t in np.linspace(lo, hi, 17):
+                        metrics["guide_nodes"] += 1
+                        j = int(other[np.argmin(np.abs(starts[other] - t))])
+                        partners.add(j)
+            proposals = []
+            for j in sorted(partners):
+                lo, hi = sorted((pos, j))
+                block_order = [v.star for v in plan[lo : hi + 1]]
+                block_order[0], block_order[-1] = block_order[-1], block_order[0]
+                before = plan[lo - 1].end if lo else 0.0
+                after = plan[hi + 1].departure if hi + 1 < len(plan) else budget
+                tick = perf_counter()
+                block = pack_window_order(
+                    exposure,
+                    block_order,
+                    windows,
+                    after,
+                    overhead,
+                    multiplier,
+                    now=before,
+                )
+                metrics["pack_calls"] += 1
+                metrics["pack_seconds"] += perf_counter() - tick
+                if block is None:
+                    continue
+                proposed_a = next(v for v in block if v.star == sid)
+                a_counts = score(proposed_a)
+                proposals.append(
+                    (key(old_total + a_counts), j, lo, hi, block, a_counts)
+                )
+                metrics["feasible_guides"] += 1
+            metrics["guide_seconds"] += perf_counter() - tg
+            proposals.sort(key=lambda p: (p[0], -p[1]), reverse=True)
+            best = None
+            best_key = key(total)
+            feasible_trials = 0
+            for _, j, lo, hi, block, a_counts in proposals:
+                old = {v.star: v for v in plan[lo : hi + 1]}
+                if native_check is not None and any(
+                    v != old[v.star] and not native_check(v) for v in block
+                ):
+                    metrics["native_rejections"] += 1
+                    continue
+                feasible_trials += 1
+                metrics["full_swap_trials"] += 1
+                changed = {}
+                for v in block:
+                    if v.start == old[v.star].start:
+                        continue
+                    changed[v.star] = a_counts if v.star == sid else score(v)
+                    metrics["shifted_visit_scores"] += 1
+                tick = perf_counter()
+                trial = total.copy()
+                for s, c in changed.items():
+                    trial += c - rows[s]
+                trial_key = key(trial)
+                metrics["scoring_seconds"] += perf_counter() - tick
+                if trial_key > best_key:
+                    best_key = trial_key
+                    best = (j, lo, hi, block, changed, trial)
+                if feasible_trials == top_k:
+                    break
+            if best is not None:
+                j, lo, hi, block, changed, trial = best
+                partner = plan[j].star
+                old_e, old_p = int(total.sum()), int(np.count_nonzero(total))
+                plan = plan[:lo] + tuple(block) + plan[hi + 1 :]
+                validate(plan)
+                rows.update(changed)
+                total = trial
+                metrics["accepted"] += 1
+                pass_accepts += 1
+                trace.append(
+                    dict(
+                        pass_number=pass_no,
+                        star=sid,
+                        partner=partner,
+                        changed=len(changed),
+                        E_before=old_e / n,
+                        P_before=old_p / n,
+                        E_after=int(total.sum()) / n,
+                        P_after=int(np.count_nonzero(total)) / n,
+                    )
+                )
+            if progress is not None:
+                progress(
+                    pass_no,
+                    metrics["attempted_targets"],
+                    len(order) * passes,
+                    metrics["accepted"],
+                    perf_counter() - start_clock,
+                )
+        metrics[f"pass_{pass_no}_accepted"] = pass_accepts
+    validate(plan, True)
+    if {v.star: v.exposure for v in plan} != {v.star: v.exposure for v in visits}:
+        raise RuntimeError("Refinement changed fixed allocation.")
+    # Independent integration of final visit list, rather than trusting deltas.
+    recomputed = sum((score(v) for v in plan), np.zeros(n, dtype=np.int64))
+    if not np.array_equal(recomputed, total) or key(total) < initial:
+        raise RuntimeError("Exact joint-score audit failed.")
+    metrics.update(
+        elapsed_seconds=perf_counter() - start_clock,
+        planned_E=float(total.mean()),
+        planned_P=float(np.mean(total > 0)),
+    )
+    return plan, total, metrics, trace

@@ -348,6 +348,14 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         self.assertFalse(hasattr(survey, "SimulatedUniverse"))
 
+        for old_sInd in (1, 0):
+            with self.subTest(old_sInd=old_sInd):
+                sInd, wait_time = survey.choose_next_target(
+                    old_sInd, candidates, slew_times, int_times
+                )
+                self.assertEqual(sInd, 3)
+                self.assertAlmostEqual(wait_time.to_value(u.day), 0.3)
+
     def test_choose_next_target_equal_completeness(self):
         """Resolve equal probabilities independently of candidate order."""
         survey = LIFESurveySimulation.__new__(LIFESurveySimulation)
@@ -969,6 +977,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         specs.update(
             forceStaticEphem=False,
+            life_linearj_revisits=False,
+            life_mgg_top3=False,
             missionStart=60634.0,
             missionLife=(10.0 * u.day).to_value(u.year),
             missionPortion=1.0,
@@ -1359,7 +1369,9 @@ class TestLIFESurveySimulation(unittest.TestCase):
             mode,
         )
 
+        self.assertIsInstance(DRM, dict)
         self.assertEqual(DRM, {})
+        self.assertIsInstance(sInd, (int, np.integer))
         self.assertEqual(sInd, 3)
         self.assertEqual(intTime, 4.0 * u.day)
         self.assertEqual(waitTime, 0.0 * u.day)
@@ -3575,6 +3587,8 @@ class TestLIFESurveySimulationIntegration(unittest.TestCase):
         )
 
         # Verify physical detection results.
+        self.assertEqual(detected.shape, (pInds.size,))
+        self.assertTrue(np.issubdtype(detected.dtype, np.integer))
         self.assertEqual(snr.shape, (pInds.size,))
         self.assertTrue(np.all(np.isfinite(snr)))
         self.assertTrue(np.all(snr > 0))
@@ -3584,6 +3598,7 @@ class TestLIFESurveySimulationIntegration(unittest.TestCase):
             (snr >= mode["SNR"]).astype(int),
         )
 
+        self.assertIsInstance(false_alarm, bool)
         self.assertFalse(false_alarm)
 
         # Verify conventional diagnostic units and values.

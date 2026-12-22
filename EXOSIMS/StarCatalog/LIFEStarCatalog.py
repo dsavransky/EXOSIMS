@@ -198,18 +198,15 @@ class LIFEStarCatalog(StarCatalog):
             raise FileNotFoundError(f"LTC4 catalog not found: {path}")
 
         data = pd.read_csv(path)
-        required = {
-            "main_id",
-            "coo_ra",
-            "coo_dec",
-            "dist_st_value",
-            "plx_value",
-            "sptype_string",
-            "teff",
-            "radius_st_value",
-            "mass_st_value",
-            "binary_flag",
+        physical_columns = {
+            "dist": ("dist_st_value", u.pc),
+            "parx": ("plx_value", u.mas),
+            "Teff": ("teff", u.K),  # P-Pop uses 'teff', not 'teff_st_value'.
+            "radius": ("radius_st_value", u.Rsun),
+            "mass": ("mass_st_value", u.Msun),
         }
+        required = {"main_id", "coo_ra", "coo_dec", "sptype_string", "binary_flag"}
+        required.update(column for column, _ in physical_columns.values())
         missing = sorted(required.difference(data.columns))
         if missing:
             raise ValueError(f"LTC4 is missing required columns: {missing}")
@@ -242,11 +239,8 @@ class LIFEStarCatalog(StarCatalog):
 
         self.Name = data["main_id"].fillna("").to_numpy(dtype=str)
         self.Spec = data["sptype_string"].fillna("").to_numpy(dtype=str)
-        self.dist = numeric("dist_st_value") * u.pc
-        self.parx = numeric("plx_value") * u.mas
-        self.Teff = numeric("teff") * u.K  # P-Pop uses 'teff', not 'teff_st_value'.
-        self.radius = numeric("radius_st_value") * u.Rsun
-        self.mass = numeric("mass_st_value") * u.Msun
+        for attribute, (column, unit) in physical_columns.items():
+            setattr(self, attribute, numeric(column) * unit)
 
         ra = numeric("coo_ra")
         dec = numeric("coo_dec")
@@ -284,16 +278,12 @@ class LIFEStarCatalog(StarCatalog):
 
         # Preserve the photometry LTC4 actually supplies. Optical V and B-V
         # are unavailable; do NOT use the prototype's numerical placeholders.
-        self.Imag = (
-            numeric("mag_i_value")
-            if "mag_i_value" in data
-            else np.full(n_stars, np.nan)
-        )
-        self.Jmag = (
-            numeric("mag_j_value")
-            if "mag_j_value" in data
-            else np.full(n_stars, np.nan)
-        )
+        for attribute, column in (("Imag", "mag_i_value"), ("Jmag", "mag_j_value")):
+            setattr(
+                self,
+                attribute,
+                numeric(column) if column in data else np.full(n_stars, np.nan),
+            )
         for attribute in (
             "Umag",
             "Bmag",

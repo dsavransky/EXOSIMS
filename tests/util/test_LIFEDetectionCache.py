@@ -1,5 +1,7 @@
 """Synthetic cache schema and analytic integration regressions."""
 
+from EXOSIMS.util.LIFEDetectionCache import _load_temporal_planning
+
 import hashlib
 import json
 from pathlib import Path
@@ -236,7 +238,7 @@ class TestPortableTemporalCache(unittest.TestCase):
             Completeness=SimpleNamespace(PlanetPopulation=pop),
             TimeKeeping=SimpleNamespace(missionLife=horizon * u.day),
         )
-        return scheduling._load_temporal_planning(
+        return _load_temporal_planning(
             ss,
             self.specs if specs is None else specs,
             self.root,

@@ -27,6 +27,7 @@ from EXOSIMS.ZodiacalLight.LIFEZodiacalLight import (
 )
 from copy import deepcopy
 from tests.TestSupport.LIFE import make_full_life_mission_specs
+from EXOSIMS.util import LIFEScheduling as scheduling
 
 
 def make_survey():
@@ -220,6 +221,45 @@ class TestLIFESurveySimulation(unittest.TestCase):
     def test_inherits_survey_simulation(self):
         """Check compatibility with the EXOSIMS survey interface."""
         self.assertTrue(issubclass(LIFESurveySimulation, SurveySimulation))
+
+    def test_reset_sim(self):
+        """Verify fixed P-Pop universe selection during mission reset."""
+        for generate, rewind in (
+            (True, True),
+            (True, False),
+            (False, True),
+            (False, False),
+        ):
+            with self.subTest(generate=generate, rewind=rewind):
+                survey = LIFESurveySimulation.__new__(LIFESurveySimulation)
+                survey.SimulatedUniverse = Mock()
+                survey.SimulatedUniverse._outspec = {"ppop_universe_id": 3}
+                survey._life_scheduling_config = object()
+                survey._life_snr_squared = object()
+                survey._life_last_visit_snr = object()
+
+                with patch.object(SurveySimulation, "reset_sim") as reset:
+                    survey.reset_sim(
+                        genNewPlanets=generate,
+                        rewindPlanets=rewind,
+                        seed=42,
+                    )
+
+                if generate:
+                    survey.SimulatedUniverse.select_ppop_universe.assert_called_once_with(
+                        4
+                    )
+                else:
+                    survey.SimulatedUniverse.select_ppop_universe.assert_not_called()
+
+                reset.assert_called_once_with(
+                    genNewPlanets=False,
+                    rewindPlanets=rewind and not generate,
+                    seed=42,
+                )
+                self.assertIsNone(survey._life_scheduling_config)
+                self.assertIsNone(survey._life_snr_squared)
+                self.assertIsNone(survey._life_last_visit_snr)
 
     def test_single_visit_filter(self):
         """Exclude observed targets regardless of revisit bookkeeping."""
@@ -501,7 +541,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
             "expected_detections": np.array([0.9, 0.7, 0.6, 0.0]),
         }
 
-        allocation = sim.initialize_life_bilp(
+        allocation = scheduling.initialize_life_bilp(
+            sim,
             12 * u.h,
             mode,
         )
@@ -527,7 +568,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         sim.Completeness.reset_mock()
 
-        empty = sim.initialize_life_bilp(
+        empty = scheduling.initialize_life_bilp(
+            sim,
             0 * u.h,
             mode,
         )
@@ -537,219 +579,112 @@ class TestLIFESurveySimulation(unittest.TestCase):
         sim.Completeness.get_ppop_detection_statistics.assert_not_called()
 
         with self.assertRaises(ValueError):
-            sim.initialize_life_bilp(-1 * u.h, mode)
+            scheduling.initialize_life_bilp(sim, -1 * u.h, mode)
 
         with self.assertRaises(TypeError):
-            sim.initialize_life_bilp(12, mode)
+            scheduling.initialize_life_bilp(sim, 12, mode)
 
         with self.assertRaises(ValueError):
-            sim.initialize_life_bilp(12 * u.h, dict(mode))
+            scheduling.initialize_life_bilp(sim, 12 * u.h, dict(mode))
 
-    def test_life_expected_yield_objective(self):
-        """Validate the objective, gradient and time-unit conversion."""
-        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
+    def test_windowed_slsqp_expected_yield_gradient(self):
+        """Validate the active SLSQP objective and Jacobian in mission days."""
+        from scipy.interpolate import CubicHermiteSpline
+        from EXOSIMS.util import LIFEScheduling as scheduling
 
-        mode = {}
-
-        sim.TargetList = SimpleNamespace(
-            nStars=3,
-            filter_mode=mode,
-        )
-
-        weights = np.array([1.0, 2.0, 3.0])
-
-        def statistics(intTimes, TL, sInds, mode, *, continuous):
-            self.assertTrue(continuous)
-
-            days = intTimes.to_value(u.day)
-            w = weights[sInds]
-
-            return {
-                "expected_detections": w * (1.0 - np.exp(-days)),
-                "probability_at_least_one": 1.0 - np.exp(-days),
-                "d_expected_detections_dt": (w * np.exp(-days) / u.day).to(1 / u.s),
-            }
-
-        sim.Completeness = Mock()
-        sim.Completeness.get_ppop_detection_statistics.side_effect = statistics
-
-        t = np.array([0.5, 1.0, 2.0])
-        sInds = np.array([2, 0, 1])
-
-        objective, gradient = sim.life_expected_yield_objective(
-            t,
-            sInds,
-            mode,
-        )
-
-        w = weights[sInds]
-
-        self.assertAlmostEqual(
-            objective,
-            -np.sum(w * (1.0 - np.exp(-t))),
-        )
-
-        np.testing.assert_allclose(
-            gradient,
-            -w * np.exp(-t),
-        )
-
-        self.assertEqual(
-            sim.Completeness.get_ppop_detection_statistics.call_count,
-            1,
-        )
-
-        # Compare analytical and numerical derivatives.
-        step = 1e-6
-        numerical = np.zeros_like(t)
-
-        for i in range(t.size):
-            plus = t.copy()
-            minus = t.copy()
-
-            plus[i] += step
-            minus[i] -= step
-
-            f_plus, _ = sim.life_expected_yield_objective(plus, sInds, mode)
-
-            f_minus, _ = sim.life_expected_yield_objective(minus, sInds, mode)
-
-            numerical[i] = (f_plus - f_minus) / (2 * step)
-
-        np.testing.assert_allclose(
-            gradient,
-            numerical,
-            rtol=1e-7,
-            atol=1e-9,
-        )
-
-        # Preserve the derivative at zero integration time.
-        objective, gradient = sim.life_expected_yield_objective(
-            np.zeros(3),
-            sInds,
-            mode,
-        )
-
-        self.assertEqual(objective, 0.0)
-
-        np.testing.assert_allclose(
-            gradient,
-            -w,
-        )
-
-        with self.assertRaises(ValueError):
-            sim.life_expected_yield_objective(t[:2], sInds, mode)
-
-        with self.assertRaises(ValueError):
-            sim.life_expected_yield_objective(t, sInds, dict(mode))
-
-    def test_optimize_life_expected_yield(self):
-        """Validate constrained SLSQP against an analytical optimum."""
-        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
-
-        mode = {
-            "timeMultiplier": 2.0,
-            "syst": {"ohTime": 0.125 * u.day},
-        }
-
-        sim.TargetList = SimpleNamespace(
-            nStars=3,
-            filter_mode=mode,
-        )
-
-        sim.Observatory = SimpleNamespace(
-            settlingTime=0.125 * u.day,
-        )
-
-        sim.OpticalSystem = SimpleNamespace(
-            intCutoff=10.0 * u.day,
-        )
-
-        initial = np.array([1.0, 1.0, 0.0]) * u.day
-
-        sim.initialize_life_slsqp = Mock(
-            return_value=initial,
-        )
-
-        sim.Completeness = Mock()
-        sim.Completeness._continuous_completeness_config = None
-
-        weights = np.array([1.0, 2.0, 10.0])
-
-        def statistics(intTimes, TL, sInds, mode, *, continuous):
-            days = intTimes.to_value(u.day)
-            w = weights[sInds]
-
-            return {
-                "expected_detections": w * (1.0 - np.exp(-days)),
-                "d_expected_detections_dt": (w * np.exp(-days) / u.day),
-            }
-
-        sim.Completeness.get_ppop_detection_statistics.side_effect = statistics
-
-        allocation = sim.optimize_life_expected_yield(
-            6.5 * u.day,
-            mode,
-        )
-
-        expected = np.array(
-            [
-                (3.0 - np.log(2.0)) / 2.0,
-                (3.0 + np.log(2.0)) / 2.0,
-                0.0,
-            ]
-        )
-
-        np.testing.assert_allclose(
-            allocation.to_value(u.day),
-            expected,
-            atol=2e-3,
-            rtol=0,
-        )
-
-        charged_time = 2.0 * np.sum(allocation) + 2.0 * 0.25 * u.day
-
-        self.assertAlmostEqual(
-            charged_time.to_value(u.day),
-            6.5,
-        )
-
-        sim.Completeness.configure_continuous_completeness.assert_called_with()
-
-        # Reject improvements that exist only in the smooth surrogate.
-        def inconsistent_statistics(intTimes, TL, sInds, mode, *, continuous):
-            result = statistics(
-                intTimes,
-                TL,
-                sInds,
-                mode,
-                continuous=continuous,
+        grid = np.linspace(0, 4, 401)
+        weights = np.array([1, 2, 3])
+        curves = [
+            CubicHermiteSpline(
+                grid * 86400, w * (1 - np.exp(-grid)), w * np.exp(-grid) / 86400
             )
+            for w in weights
+        ]
+        # Quantiles of an exponential detection-time distribution (in days).
+        q = (np.arange(100) + 0.5) / 100
+        matrices = [np.tile(-np.log1p(-q)[:, None], (1, w)) for w in weights]
+        windows = [np.array([[0.0, 8.0]]) for _ in weights]
+        order = [2, 0, 1]
+        t = np.array([0.5, 1.0, 2.0])
+        initial = np.zeros(3)
+        initial[order] = t
+        w = weights[order]
 
-            if not continuous:
-                days = intTimes.to_value(u.day)
+        def check_objective(fun, x0, **kwargs):
+            self.assertEqual(kwargs["method"], "SLSQP")
+            self.assertTrue(kwargs["jac"])
+            np.testing.assert_array_equal(x0[:3], t)
+            value, gradient = fun(x0)
+            self.assertAlmostEqual(value, -np.sum(w * (1 - np.exp(-t))))
+            np.testing.assert_allclose(gradient, np.r_[-w * np.exp(-t), np.zeros(3)])
 
-                result["expected_detections"] = np.where(
-                    np.isclose(days, 1.0),
-                    1.0,
-                    0.0,
-                )
+            # Differentiate exposures AND science start times in days.
+            step = 1e-6
+            numerical = np.zeros_like(x0)
+            for i in range(x0.size):
+                plus, minus = x0.copy(), x0.copy()
+                plus[i] += step
+                minus[i] -= step
+                numerical[i] = (fun(plus)[0] - fun(minus)[0]) / (2 * step)
+            np.testing.assert_allclose(gradient, numerical, rtol=1e-7, atol=1e-9)
 
-            return result
+            # At zero exposure, the yield vanishes but the slope does not.
+            zero = x0.copy()
+            zero[:3] = 0.0
+            value, gradient = fun(zero)
+            self.assertEqual(value, 0.0)
+            np.testing.assert_allclose(gradient, np.r_[-w, np.zeros(3)])
 
-        sim.Completeness.get_ppop_detection_statistics.side_effect = (
-            inconsistent_statistics
+            # Leave the feasible seed unchanged; other tests exercise SciPy.
+            return SimpleNamespace(success=True, x=x0, nit=1, message="test")
+
+        with patch.object(scheduling, "minimize", side_effect=check_objective) as opt:
+            allocation, visits, records = scheduling.refine_windowed_slsqp(
+                initial, order, matrices, curves, windows, 8.0, 0.25, 1.5, 4.0
+            )
+        opt.assert_called_once()
+        np.testing.assert_array_equal(allocation, initial)
+        self.assertEqual([v.star for v in visits], order)
+        self.assertTrue(records[0]["accepted"])
+
+    def test_windowed_slsqp_analytical_optimum(self):
+        """Check analytical yield optimum and charged observation time."""
+        from scipy.interpolate import CubicHermiteSpline
+        from EXOSIMS.util.LIFEScheduling import refine_windowed_slsqp
+
+        grid = np.linspace(0, 4, 401)
+        weights = (1.0, 2.0, 10.0)
+        curves = [
+            CubicHermiteSpline(
+                grid * 86400, w * (1 - np.exp(-grid)), w * np.exp(-grid) / 86400
+            )
+            for w in weights
+        ]
+        q = (np.arange(10000) + 0.5) / 10000
+        matrices = [np.tile(-np.log1p(-q)[:, None], (1, int(w))) for w in weights]
+        windows = [np.array([[0.0, 6.5]]) for _ in weights]
+        initial = np.array([1.0, 1.0, 0.0])
+        allocation, visits, _ = refine_windowed_slsqp(
+            initial, [0, 1], matrices, curves, windows, 6.5, 0.25, 2.0, 5.0
         )
-
-        allocation = sim.optimize_life_expected_yield(
-            6.5 * u.day,
-            mode,
+        expected = [(3 - np.log(2)) / 2, (3 + np.log(2)) / 2, 0.0]
+        np.testing.assert_allclose(allocation, expected, atol=0.06, rtol=0)
+        optimum = sum(w * (1 - np.exp(-t)) for w, t in zip(weights, expected))
+        achieved = sum(w * (1 - np.exp(-t)) for w, t in zip(weights, allocation))
+        self.assertLess(optimum - achieved, 0.002)
+        self.assertLessEqual(2 * allocation.sum() + 0.25 * len(visits), 6.5 + 1e-9)
+        # Exact statistics favor the seed, despite the smooth objective.
+        initial = np.array([1.5, 1.5, 0.0])
+        inconsistent = [
+            np.full((10, 1), 1.5),
+            np.full((10, 1), 1.5),
+            np.full((10, 1), np.inf),
+        ]
+        allocation, _, records = refine_windowed_slsqp(
+            initial, [0, 1], inconsistent, curves, windows, 6.5, 0.25, 2.0, 5.0
         )
-
-        np.testing.assert_array_equal(
-            allocation.to_value(u.day),
-            initial.to_value(u.day),
-        )
+        np.testing.assert_array_equal(allocation, initial)
+        self.assertFalse(records[0]["accepted"])
 
     def test_life_bilp_joint_probability(self):
         """Select complementary rather than overlapping targets."""
@@ -786,7 +721,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
             ]
         )
 
-        allocation = sim.initialize_life_bilp(
+        allocation = scheduling.initialize_life_bilp(
+            sim,
             2.0 * u.day,
             mode,
             objective="P",
@@ -804,64 +740,40 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         self.assertLessEqual(allocation.sum(), 2.0)
 
-    def test_optimize_life_joint_probability(self):
-        """Optimize complementary detections with native SLSQP."""
+    def test_windowed_slsqp_joint_probability(self):
+        """Check complementary detections and fixed active targets."""
+        from scipy.interpolate import PchipInterpolator
         from EXOSIMS.util.LIFEScheduling import (
             exact_joint_probability,
+            refine_windowed_slsqp,
         )
 
-        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
-
-        mode = {
-            "timeMultiplier": 1.0,
-            "syst": {"ohTime": 0.0 * u.day},
-        }
-
-        sim.TargetList = SimpleNamespace(
-            nStars=3,
-            filter_mode=mode,
-        )
-
-        sim.Observatory = SimpleNamespace(
-            settlingTime=0.0 * u.day,
-        )
-
-        sim.OpticalSystem = SimpleNamespace(
-            intCutoff=10.0 * u.day,
-        )
-
-        sim.Completeness = Mock()
-
-        thresholds = np.array(
-            [
-                [1.0, np.inf],
-                [np.inf, 1.0],
-                [1.0, 1.0],
-            ]
-        )
-
-        initial = np.array([0.9, 1.0, 0.0]) * u.day
-
-        sim.initialize_life_slsqp = Mock(return_value=initial)
-
-        allocation = sim.optimize_life_expected_yield(
-            2.2 * u.day,
-            mode,
-            n_bins=4,
-            objective="P",
-            thresholds=thresholds,
-        ).to_value(u.day)
-
-        self.assertLessEqual(allocation.sum(), 2.2 + 1e-10)
-
-        self.assertEqual(allocation[2], 0.0)
-
-        self.assertEqual(
-            exact_joint_probability(allocation, thresholds),
+        thresholds = np.array([[1.0, np.inf], [np.inf, 1.0], [1.0, 1.0]])
+        matrices = [row[:, None] for row in thresholds]
+        grid = np.linspace(0, 2.2, 5)
+        curves = [
+            PchipInterpolator(
+                grid * 86400, np.mean(m <= grid[:, None, None], axis=(1, 2))
+            )
+            for m in matrices
+        ]
+        windows = [np.array([[0.0, 2.2]]) for _ in matrices]
+        allocation, visits, _ = refine_windowed_slsqp(
+            np.array([0.9, 1.0, 0.0]),
+            [0, 1],
+            matrices,
+            curves,
+            windows,
+            2.2,
+            0.0,
             1.0,
+            2.2,
+            "P",
+            thresholds,
         )
-
-        sim.Completeness.configure_continuous_completeness.assert_not_called()
+        self.assertLessEqual(allocation.sum(), 2.2 + 1e-9)
+        self.assertEqual(allocation[2], 0.0)
+        self.assertEqual(exact_joint_probability(allocation, thresholds), 1.0)
 
     def test_calc_targ_intTime_reference(self):
         """Reuse physical reference times with correct target indexing."""
@@ -973,6 +885,8 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
     def test_full_life_chronological_scheduling(self):
         """Exercise chronological scheduling with native LIFE modules."""
+        from EXOSIMS.util import LIFEScheduling as scheduling
+
         specs = make_full_life_mission_specs(self)
 
         specs.update(
@@ -1027,12 +941,22 @@ class TestLIFESurveySimulation(unittest.TestCase):
                         & (tl.int_tmin.to_value(u.day) > 0)
                     )
 
-                survey.configure_life_chronological_policy(
-                    policy=policy,
-                    ayo_candidate_limit=8,
-                    random_seed=42,
-                    n_bins=400,
-                    objective=objective,
+                with patch.object(
+                    scheduling,
+                    "windows_from_keepout",
+                    wraps=scheduling.windows_from_keepout,
+                ) as make_windows:
+                    survey.configure_life_chronological_policy(
+                        policy=policy,
+                        ayo_candidate_limit=8,
+                        random_seed=42,
+                        n_bins=400,
+                        objective=objective,
+                    )
+
+                self.assertEqual(
+                    make_windows.call_count,
+                    int(policy in scheduling.WINDOWED_POLICIES),
                 )
 
                 self.assertEqual(
@@ -1304,7 +1228,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
         with patch(
             "EXOSIMS.util.LIFEScheduling.allocate_ayo",
             return_value=np.array([1.0, 0.0, 0.0, 0.0]),
-        ):
+        ) as allocate:
             survey.configure_life_chronological_policy(
                 policy="ayo",
                 objective="P",
@@ -1319,6 +1243,22 @@ class TestLIFESurveySimulation(unittest.TestCase):
             )
 
         config = survey._life_scheduling_config
+
+        # The optimizer and recovery share the same aligned thresholds.
+        thresholds = config["coverage_thresholds"]
+        self.assertIs(allocate.call_args.kwargs["thresholds"], thresholds)
+        np.testing.assert_array_equal(
+            thresholds,
+            [[1.0, np.inf], [0.5, np.inf], [np.inf, 1.0], [np.inf, np.inf]],
+        )
+        self.assertFalse(
+            np.shares_memory(config["covered"], config["recovery_covered"])
+        )
+        # Curve fitting must still consume the native quantities, not a
+        # floating-point day-to-second round trip of the planning matrices.
+        fits = survey.Completeness._fit_detection_curves.call_args_list
+        for fit, matrix in zip(fits[-len(matrices) :], matrices):
+            self.assertIs(fit.args[0], matrix)
 
         # Recover an unallocated target.
         action = survey._select_life_action(0.0, frozenset())
@@ -3208,14 +3148,38 @@ class TestLIFESurveySimulationIntegration(unittest.TestCase):
 
         self.assertEqual(len(productive), 2)
 
-        initial = survey.initialize_life_bilp(
+        initial = scheduling.initialize_life_bilp(
+            survey,
             budget,
             mode,
         )
 
-        optimized = survey.optimize_life_expected_yield(
-            budget,
-            mode,
+        from EXOSIMS.util.LIFEScheduling import refine_windowed_slsqp
+
+        previous_config = getattr(comp, "_continuous_completeness_config", None)
+        days = budget.to_value(u.day)
+        oh = overhead.to_value(u.day)
+        cutoff = survey.OpticalSystem.intCutoff.to_value(u.day) / multiplier
+        upper = min(cutoff, (days - oh) / multiplier)
+        curves = [
+            comp._fit_detection_curves(m, upper * 86400, 400)["expected_detections"][0]
+            for m in matrices
+        ]
+        times = initial.to_value(u.day)
+        optimized, visits, records = refine_windowed_slsqp(
+            times,
+            np.flatnonzero(times),
+            [m.to_value(u.day) for m in matrices],
+            curves,
+            [np.array([[0.0, days]]) for _ in indices],
+            days,
+            oh,
+            multiplier,
+            cutoff,
+        )
+        optimized = optimized * u.day
+        self.assertEqual(
+            getattr(comp, "_continuous_completeness_config", None), previous_config
         )
 
         self.assertEqual(initial.shape, (tl.nStars,))
@@ -3278,7 +3242,14 @@ class TestLIFESurveySimulationIntegration(unittest.TestCase):
 
         # All targets are passed to upstream-style SLSQP. A target with
         # no planets must still contribute no detections.
-        self.assertEqual(survey._life_slsqp_optimization["n_variables"], tl.nStars)
+        self.assertTrue(records)
+        self.assertTrue(set(v.star for v in visits) <= set(np.flatnonzero(times)))
+        self.assertEqual(len(visits), np.count_nonzero(optimized.value))
+        for visit in visits:
+            self.assertAlmostEqual(
+                visit.exposure, optimized[visit.star].to_value(u.day)
+            )
+            self.assertLessEqual(visit.end, days + 1e-9)
 
         # Optimization must not advance mission time or execute observations.
         self.assertEqual(
@@ -3289,7 +3260,7 @@ class TestLIFESurveySimulationIntegration(unittest.TestCase):
         self.assertEqual(survey.DRM, [])
 
         self.assertIsNone(
-            comp._continuous_completeness_config,
+            getattr(comp, "_continuous_completeness_config", None),
         )
 
     def test_full_life_mission_local_zodi_coordinates(self):

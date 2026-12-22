@@ -10,6 +10,11 @@ from synphot.models import Box1D, Gaussian1D
 
 from EXOSIMS.Prototypes.OpticalSystem import OpticalSystem
 
+_COMBINER_PHASES = (
+    (0.0, np.pi / 2, np.pi, 3 * np.pi / 2),
+    (0.0, 3 * np.pi / 2, np.pi, np.pi / 2),
+)
+
 
 class LIFEOpticalSystem(OpticalSystem):
     """LIFE mid-infrared nulling interferometer optical system.
@@ -790,8 +795,7 @@ class LIFEOpticalSystem(OpticalSystem):
         )
 
         # Double-Bracewell beam-combiner phase conventions.
-        phase_left = np.array([0.0, np.pi / 2, np.pi, 3 * np.pi / 2])
-        phase_right = np.array([0.0, 3 * np.pi / 2, np.pi, np.pi / 2])
+        phase_left, phase_right = np.array(_COMBINER_PHASES)
 
         field_left = np.exp(1j * (geometric_phase + phase_left)).sum(axis=-1)
 
@@ -826,6 +830,77 @@ class LIFEOpticalSystem(OpticalSystem):
     # ================================================================
     # Stage 3 — Photon rates
     # ================================================================
+    @staticmethod
+    def _combiner_weights():
+        """Return unnormalized pairwise cosine weights for both outputs.
+
+        Returns:
+            numpy.ndarray: Dimensionless weights of shape (2, 4, 4).
+        """
+        phases = np.array(_COMBINER_PHASES)
+        return np.cos(phases[:, :, None] - phases[:, None, :])
+
+    @staticmethod
+    def _baseline_lengths(positions):
+        """Calculate projected collector separations.
+
+        Args:
+            positions (numpy.ndarray): Collector positions in metres, with
+                shape (..., 4, 2).
+
+        Returns:
+            numpy.ndarray: Baseline lengths in metres, shape (..., 4, 4).
+        """
+        return np.linalg.norm(
+            positions[..., :, None, :] - positions[..., None, :, :], axis=-1
+        )
+
+    def _background_photon_factor(self, wavelengths, widths, mode):
+        """Return the throughput factor for integrated background flux.
+
+        Args:
+            wavelengths (astropy.units.Quantity): Spectral-bin centers.
+            widths (numpy.ndarray): Spectral-bin widths in micrometres.
+            mode (dict): EXOSIMS observing mode.
+
+        Returns:
+            astropy.units.Quantity: Area times bin width and throughput.
+        """
+        return (
+            self.total_collecting_area
+            * (widths * u.um)
+            * mode["attenuation"]
+            * mode["inst"]["QE"](np.atleast_1d(wavelengths))
+        )
+
+    def get_incident_photon_rates(
+        self,
+        wavelengths: u.Quantity,
+        bin_widths: u.Quantity,
+        spectral_flux: u.Quantity,
+        mode: dict,
+    ) -> u.Quantity:
+        """Calculate photon rates before interferometric transmission.
+
+        Args:
+            wavelengths (astropy.units.Quantity): Spectral-bin centers.
+            bin_widths (astropy.units.Quantity): Spectral-bin widths.
+            spectral_flux (astropy.units.Quantity): Photon flux density
+                with wavelength along the final axis.
+            mode (dict): EXOSIMS observing mode.
+
+        Returns:
+            astropy.units.Quantity: Incident photon rates in 1/s.
+        """
+        qe = mode["inst"]["QE"](np.atleast_1d(wavelengths))
+        return (
+            spectral_flux
+            * bin_widths
+            * self.total_collecting_area
+            * mode["attenuation"]
+            * qe
+        ).to(1 / u.s)
+
     def get_planet_photon_rates(
         self,
         collector_positions: u.Quantity,
@@ -882,12 +957,7 @@ class LIFEOpticalSystem(OpticalSystem):
         ):
             raise ValueError("Fluxes and bin widths must be physically valid.")
 
-        qe = mode["inst"]["QE"](np.atleast_1d(wavelengths))
-        throughput = mode["attenuation"]
-
-        incident_rate = (
-            flux * widths * self.total_collecting_area * throughput * qe
-        ).to(1 / u.s)
+        incident_rate = self.get_incident_photon_rates(wavelengths, widths, flux, mode)
 
         return (
             (left * incident_rate).to(1 / u.s),
@@ -975,8 +1045,7 @@ class LIFEOpticalSystem(OpticalSystem):
             raise ValueError("stellar_angular_radius must be nonnegative.")
 
         # Pairwise projected collector separations.
-        baselines = positions[:, :, None, :] - positions[:, None, :, :]
-        baseline_lengths = np.linalg.norm(baselines, axis=-1)
+        baseline_lengths = self._baseline_lengths(positions)
 
         # Uniform-disk coherence: 2*J1(x)/x, with limit 1 at x=0.
         x = (
@@ -996,11 +1065,7 @@ class LIFEOpticalSystem(OpticalSystem):
         )
 
         # Same beam-combiner phases as get_transmission().
-        phase_left = np.array([0.0, np.pi / 2, np.pi, 3 * np.pi / 2])
-        phase_right = np.array([0.0, 3 * np.pi / 2, np.pi, np.pi / 2])
-
-        weights_left = np.cos(phase_left[:, None] - phase_left[None, :])
-        weights_right = np.cos(phase_right[:, None] - phase_right[None, :])
+        weights_left, weights_right = self._combiner_weights()
 
         transmission_left = np.einsum("ij,cwij->cw", weights_left, coherence) / 16.0
         transmission_right = np.einsum("ij,cwij->cw", weights_right, coherence) / 16.0
@@ -1009,11 +1074,7 @@ class LIFEOpticalSystem(OpticalSystem):
         transmission_left = np.maximum(transmission_left, 0.0)
         transmission_right = np.maximum(transmission_right, 0.0)
 
-        qe = mode["inst"]["QE"](np.atleast_1d(wavelengths))
-
-        incident_rate = (
-            flux * widths * self.total_collecting_area * mode["attenuation"] * qe
-        ).to(1 / u.s)
+        incident_rate = self.get_incident_photon_rates(wavelengths, widths, flux, mode)
 
         return (
             (transmission_left * incident_rate).to(1 / u.s),
@@ -1091,19 +1152,9 @@ class LIFEOpticalSystem(OpticalSystem):
         if np.any((radii > fov[None, :] * (1.0 + 1e-12)) & (fluxes > 0)):
             raise ValueError("Nonzero ring flux outside the FoV.")
 
-        baselines = np.linalg.norm(
-            positions[:, None, :] - positions[None, :, :],
-            axis=-1,
-        )
+        baselines = self._baseline_lengths(positions)
 
-        phases = np.array(
-            [
-                [0.0, np.pi / 2, np.pi, 3 * np.pi / 2],
-                [0.0, 3 * np.pi / 2, np.pi, np.pi / 2],
-            ]
-        )
-
-        weights = np.cos(phases[:, :, None] - phases[:, None, :]) / 16.0
+        weights = self._combiner_weights() / 16.0
 
         arguments = (
             2.0
@@ -1122,12 +1173,7 @@ class LIFEOpticalSystem(OpticalSystem):
 
         integrated = np.maximum(integrated, 0.0)
 
-        factor = (
-            self.total_collecting_area
-            * (widths * u.um)
-            * mode["attenuation"]
-            * mode["inst"]["QE"](np.atleast_1d(wavelengths))
-        )
+        factor = self._background_photon_factor(wavelengths, widths, mode)
 
         rates = (integrated * flux_unit * factor).to(1 / u.s)
 
@@ -1202,10 +1248,7 @@ class LIFEOpticalSystem(OpticalSystem):
         ):
             raise ValueError("Invalid uniform-disk background input.")
 
-        baselines = np.linalg.norm(
-            positions[:, None, :] - positions[None, :, :],
-            axis=-1,
-        )
+        baselines = self._baseline_lengths(positions)
 
         x = np.pi * baselines / diameter
 
@@ -1216,14 +1259,7 @@ class LIFEOpticalSystem(OpticalSystem):
             where=x != 0,
         )
 
-        phases = np.array(
-            [
-                [0.0, np.pi / 2, np.pi, 3 * np.pi / 2],
-                [0.0, 3 * np.pi / 2, np.pi, np.pi / 2],
-            ]
-        )
-
-        weights = np.cos(phases[:, :, None] - phases[:, None, :]) / 16.0
+        weights = self._combiner_weights() / 16.0
 
         transmission = np.einsum("oij,ij->o", weights, visibility)
 
@@ -1233,12 +1269,7 @@ class LIFEOpticalSystem(OpticalSystem):
 
         flux = spectrum * radiance_unit * np.pi * fov_radius**2 * u.sr
 
-        factor = (
-            self.total_collecting_area
-            * (widths * u.um)
-            * mode["attenuation"]
-            * mode["inst"]["QE"](np.atleast_1d(wavelengths))
-        )
+        factor = self._background_photon_factor(wavelengths, widths, mode)
 
         rates = (transmission[:, None] * flux[None, :] * factor).to(1 / u.s)
 
@@ -1322,14 +1353,9 @@ class LIFEOpticalSystem(OpticalSystem):
         if theta[-1] < max_radius * (1.0 - 1e-12):
             raise ValueError("Radial grid does not cover the field of view.")
 
-        baseline_vectors = positions[:, None, :] - positions[None, :, :]
-        baseline_lengths = np.linalg.norm(baseline_vectors, axis=-1)
+        baseline_lengths = self._baseline_lengths(positions)
 
-        phases = (
-            np.array([0.0, np.pi / 2, np.pi, 3 * np.pi / 2]),
-            np.array([0.0, 3 * np.pi / 2, np.pi, np.pi / 2]),
-        )
-        weights = [np.cos(p[:, None] - p[None, :]) / 16.0 for p in phases]
+        weights = self._combiner_weights() / 16.0
 
         integrated = np.zeros((2, lam.size))
 
@@ -1367,8 +1393,7 @@ class LIFEOpticalSystem(OpticalSystem):
             for output, weight in enumerate(weights):
                 integrated[output, k] = np.sum(weight * visibility)
 
-        qe = mode["inst"]["QE"](np.atleast_1d(wavelengths))
-        factor = self.total_collecting_area * (widths * u.um) * mode["attenuation"] * qe
+        factor = self._background_photon_factor(wavelengths, widths, mode)
 
         flux_unit = u.photon / (u.s * u.m**2 * u.um)
         left = (integrated[0] * flux_unit * factor).to(1 / u.s)
@@ -1448,18 +1473,10 @@ class LIFEOpticalSystem(OpticalSystem):
                 "must be finite and physically valid."
             )
 
-        qe = mode["inst"]["QE"](np.atleast_1d(wavelengths))
-
-        # Photon rate contributed by each sky pixel before
-        # applying the interferometric transmission.
-        patch_rates = (
-            radiance
-            * solid_angles[:, None]
-            * widths[None, :]
-            * self.total_collecting_area
-            * mode["attenuation"]
-            * qe
-        ).to(1 / u.s)
+        # Photon rate contributed by each sky pixel before transmission.
+        patch_rates = self.get_incident_photon_rates(
+            wavelengths, widths[None, :], radiance * solid_angles[:, None], mode
+        )
 
         # An optional, wavelength-dependent *integration domain* for
         # spatially extended backgrounds. This is not a hard stop for
@@ -1581,6 +1598,35 @@ class LIFEOpticalSystem(OpticalSystem):
     # ================================================================
     # Stage 4 — Detection
     # ================================================================
+    @staticmethod
+    def validate_rotation_fractions(n_rotations, rotation_fractions=None):
+        """Validate exposure fractions assigned to array rotations.
+
+        Args:
+            n_rotations (int): Number of array rotations.
+            rotation_fractions (numpy.ndarray or None): Exposure fractions.
+                None assigns equal exposure to every rotation.
+
+        Returns:
+            numpy.ndarray: Validated rotation fractions.
+        """
+        if rotation_fractions is None:
+            return np.full(n_rotations, 1.0 / n_rotations)
+
+        fractions = np.asarray(rotation_fractions, dtype=float)
+
+        if (
+            fractions.shape != (n_rotations,)
+            or not np.all(np.isfinite(fractions))
+            or np.any(fractions < 0)
+            or not np.isclose(fractions.sum(), 1.0, rtol=0.0, atol=1e-12)
+        ):
+            raise ValueError(
+                "rotation_fractions must be nonnegative, "
+                "have one entry per rotation, and sum to one."
+            )
+
+        return fractions
 
     @staticmethod
     def assemble_life_signal_noise(
@@ -1719,22 +1765,9 @@ class LIFEOpticalSystem(OpticalSystem):
         # Left and right outputs have independent detector noise.
         background += 2.0 * detector[None, :]
 
-        # Allocate the total integration time among rotations.
-        if rotation_fractions is None:
-            fractions = np.full(n_rotations, 1.0 / n_rotations)
-        else:
-            fractions = np.asarray(rotation_fractions, dtype=float)
-
-            if (
-                fractions.shape != (n_rotations,)
-                or not np.all(np.isfinite(fractions))
-                or np.any(fractions < 0)
-                or not np.isclose(fractions.sum(), 1.0, rtol=0.0, atol=1e-12)
-            ):
-                raise ValueError(
-                    "rotation_fractions must be nonnegative, "
-                    "have one entry per rotation, and sum to one."
-                )
+        fractions = LIFEOpticalSystem.validate_rotation_fractions(
+            n_rotations, rotation_fractions
+        )
 
         # Differential planet signal.
         signal = (pl - pr) * fractions[:, None, None]
@@ -1752,6 +1785,36 @@ class LIFEOpticalSystem(OpticalSystem):
         )
 
         return signal / u.s, variance / u.s
+
+    @staticmethod
+    def calc_life_channel_snr_squared(numerator, denominator, *, out=None):
+        """Evaluate squared SNR contributions for independent channels.
+
+        Args:
+            numerator (numpy.ndarray): Squared signal counts, or squared
+                signal rates for the photon-noise-only information rate.
+            denominator (numpy.ndarray): Noise variance counts or rates,
+                broadcastable to numerator, in matching numerical units.
+            out (numpy.ndarray or None): Optional output buffer. Entries
+                where denominator is zero must initially be zero.
+
+        Returns:
+            numpy.ndarray: Dimensionless squared SNR contributions or
+                squared SNR rates in inverse seconds, respectively.
+
+        Notes:
+            Callers validate finite signals and finite, nonnegative noise
+            rates before computing the numerator and denominator. Zero
+            signal and zero noise contribute zero information. A nonzero
+            signal without variance is invalid.
+        """
+        if np.any((denominator == 0) & (numerator > 0)):
+            raise ValueError(
+                "Noise variance must be positive wherever the signal is nonzero."
+            )
+        if out is None:
+            out = np.zeros_like(numerator)
+        return np.divide(numerator, denominator, out=out, where=denominator > 0)
 
     @staticmethod
     def calc_life_snr(
@@ -1838,19 +1901,8 @@ class LIFEOpticalSystem(OpticalSystem):
         numerator = (signal * time) ** 2
         denominator = variance * time + (systematic * time) ** 2
 
-        if np.any((denominator == 0) & (numerator > 0)):
-            raise ValueError(
-                "Noise variance must be positive wherever " "the signal is nonzero."
-            )
-
-        # Zero-signal, zero-noise channels contribute zero SNR.
-        channel_snr_squared = np.zeros_like(numerator)
-
-        np.divide(
-            numerator,
-            denominator,
-            out=channel_snr_squared,
-            where=denominator > 0,
+        channel_snr_squared = LIFEOpticalSystem.calc_life_channel_snr_squared(
+            numerator, denominator
         )
 
         snr_squared = np.sum(channel_snr_squared, axis=-1)
@@ -1975,7 +2027,11 @@ class LIFEOpticalSystem(OpticalSystem):
                     continue
 
             # Exact photon-noise-only solution.
-            photon_time = target_squared / np.sum(signal_squared / photon_variance)
+            photon_time = target_squared / np.sum(
+                LIFEOpticalSystem.calc_life_channel_snr_squared(
+                    signal_squared, photon_variance
+                )
+            )
 
             if np.all(systematic_squared == 0):
                 results.flat[index] = photon_time
@@ -2447,6 +2503,23 @@ class LIFEOpticalSystem(OpticalSystem):
             "required_integration_time": required_time,
         }
 
+    @staticmethod
+    def get_jwst_zodi_coordinates(TL, sInd):
+        """Return absolute ecliptic coordinates for the JWST zodi model.
+
+        Args:
+            TL (TargetList): Target list supplying stellar coordinates.
+            sInd (int): Target star index.
+
+        Returns:
+            tuple: Ecliptic longitude and latitude as angular quantities.
+        """
+        if getattr(TL, "coords", None) is None:
+            raise ValueError("JWST requires absolute target coordinates.")
+
+        ecliptic = TL.coords[sInd].transform_to(BarycentricMeanEcliptic())
+        return ecliptic.lon, ecliptic.lat
+
     def get_life_reference_detection_metrics(
         self,
         TL,
@@ -2523,12 +2596,9 @@ class LIFEOpticalSystem(OpticalSystem):
         absolute_longitude = None
 
         if mode.get("LIFE_local_zodi_model", "mennesson") == "jwst":
-            if getattr(TL, "coords", None) is None:
-                raise ValueError("JWST requires absolute target coordinates.")
-
-            ecliptic = TL.coords[sInd].transform_to(BarycentricMeanEcliptic())
-            absolute_longitude = ecliptic.lon
-            local_zodi_latitude = ecliptic.lat
+            absolute_longitude, local_zodi_latitude = self.get_jwst_zodi_coordinates(
+                TL, sInd
+            )
 
         zodiacal_rates = self.get_life_zodiacal_rates(
             zodiacal_light=TL.ZodiacalLight,
@@ -3107,14 +3177,7 @@ class LIFEOpticalSystem(OpticalSystem):
             if np.any((denominator == 0) & (numerator > 0)):
                 raise ValueError("Nonzero signal requires positive noise variance.")
 
-            contributions = np.zeros_like(numerator)
-
-            np.divide(
-                numerator,
-                denominator,
-                out=contributions,
-                where=denominator > 0,
-            )
+            contributions = self.calc_life_channel_snr_squared(numerator, denominator)
 
             return np.sqrt(np.sum(contributions, axis=1))
 

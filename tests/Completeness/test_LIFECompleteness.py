@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import astropy.units as u
@@ -10,7 +11,10 @@ import numpy as np
 from astropy.coordinates import SkyCoord
 
 from tests.SurveySimulation.test_LIFESurveySimulation import _detection_case
-from EXOSIMS.Completeness.LIFECompleteness import LIFECompleteness
+from EXOSIMS.Completeness.LIFECompleteness import (
+    BatchedPlanningStar,
+    LIFECompleteness,
+)
 from EXOSIMS.Observatory.LIFEObservatory import LIFEObservatory
 from EXOSIMS.OpticalSystem.LIFEOpticalSystem import LIFEOpticalSystem
 from EXOSIMS.Prototypes.Completeness import Completeness
@@ -35,6 +39,137 @@ class TestLIFECompleteness(unittest.TestCase):
             )
             * u.h
         )
+
+    def test_batched_planning_information_matches_reference(self):
+        """Verify native optical equivalence without remote catalog downloads."""
+        from EXOSIMS.Observatory.LIFEObservatory import LIFEObservatory
+        from EXOSIMS.OpticalSystem.LIFEOpticalSystem import LIFEOpticalSystem
+        from EXOSIMS.PlanetPhysicalModel.LIFEPlanetPhysicalModel import (
+            LIFEPlanetPhysicalModel,
+        )
+        from EXOSIMS.TargetList.LIFETargetList import LIFETargetList
+        from EXOSIMS.ZodiacalLight.LIFEZodiacalLight import LIFEZodiacalLight
+        from scipy.interpolate import LinearNDInterpolator
+
+        # Only the explicit optical evaluator is needed. Avoid the
+        # prototype constructors' unrelated Vega photometry downloads.
+        optical = LIFEOpticalSystem.__new__(LIFEOpticalSystem)
+        optical.pupilDiam = 3.0 * u.m
+        optical.pupilArea = np.pi * optical.pupilDiam**2 / 4
+        zodi = LIFEZodiacalLight.__new__(LIFEZodiacalLight)
+        zodi.zodi_intens_unit = u.W / (u.m**2 * u.sr * u.um)
+        zodi.zodi_intens_unit_photon = u.photon / (u.s * u.m**2 * u.um * u.sr)
+        zodi.load_zodi_wavelength_data()
+        zodi.load_zodi_spatial_data()
+        zodi.zodi_intensity_interp = LinearNDInterpolator(
+            zodi.zodi_points.value, zodi.zodi_values.value, fill_value=np.nan
+        )
+        base_mode = dict(
+            SNR=5.0,
+            lam=11 * u.um,
+            deltaLam=2 * u.um,
+            attenuation=0.6,
+            inst=dict(
+                name="LIFE-spectrometer",
+                Rs=33.3,
+                QE=lambda wl: np.full(wl.shape, 0.7) / u.photon,
+                idark=0.001 / u.s,
+                texp=100 * u.s,
+                sread=0.1,
+            ),
+            LIFE_background_method="fourier",
+            LIFE_local_zodi_method="analytic",
+            LIFE_fov_boundary="circle",
+            LIFE_fov_taper="none",
+        )
+        positions = LIFEObservatory.calculate_collector_positions(
+            np.array([0, 60, 120]) * u.deg,
+            nulling_baseline=20.0,
+            baseline_ratio=6.0,
+            nulling_baseline_range=None,
+            imaging_baseline_range=None,
+        )
+        context = dict(
+            temperature=288 * u.K,
+            position_angle=0 * u.rad,
+            nEZ=1.0,
+            collector_positions=positions,
+            sky_positions=None,
+            pixel_solid_angles=None,
+            detector_pixels_per_output=3.0,
+            rotation_fractions=np.array([0.0, 0.3, 0.7]),
+        )
+        tl = SimpleNamespace(
+            nStars=1,
+            Name=["STAR_A"],
+            OpticalSystem=optical,
+            ZodiacalLight=zodi,
+            Teff=np.array([5772.0]) * u.K,
+            radius=np.array([1.0]) * u.solRad,
+            diameter=np.array([0.0009301]) * u.arcsec,
+            dist=np.array([10.0]) * u.pc,
+            L=np.ones(1),
+            life_reference_context=lambda *a: context.copy(),
+            blackbody_photon_flux_density=LIFETargetList.blackbody_photon_flux_density,
+        )
+
+        def system(count, dust):
+            """Construct one synthetic universe in stable planet order.
+
+            Args:
+                count (int): Number of planets.
+                dust (float): System-level exozodi abundance.
+
+            Returns:
+                dict: Physical and orbital arrays.
+            """
+            return {
+                "e": np.linspace(0, 0.1, count),
+                "nu": np.linspace(0.2, 0.8, count) * u.rad,
+                "Porb": np.linspace(40, 365, count) * u.day,
+                "a": np.linspace(0.3, 1, count) * u.AU,
+                "w": np.linspace(0.1, 0.3, count) * u.rad,
+                "O": np.linspace(0.2, 0.5, count) * u.rad,
+                "I": np.linspace(0.1, 0.7, count) * u.rad,
+                "star_distance": np.full(count, 10.0) * u.pc,
+                "planet_sky_positions": (
+                    np.column_stack(
+                        (np.linspace(0.03, 0.1, count), np.linspace(0.02, 0.06, count))
+                    )
+                    * u.arcsec
+                ),
+                "Tp": np.linspace(250, 330, count) * u.K,
+                "Rp": np.linspace(0.8, 1.7, count) * u.earthRad,
+                "nEZ": np.full(count, dust),
+            }
+
+        systems = [system(2, 3.0), system(0, 0.0), system(1, 0.0), system(2, 7.5)]
+        comp = LIFECompleteness.__new__(LIFECompleteness)
+        comp.PlanetPopulation = SimpleNamespace(
+            get_ppop_systems=lambda _: systems, get_ppop_star_id=lambda _: 0
+        )
+        comp.PlanetPhysicalModel = LIFEPlanetPhysicalModel
+
+        for method in ("hankel_log", "thin_rings"):
+            for local in ("mennesson", "darwinsim"):
+                mode = dict(
+                    base_mode,
+                    LIFE_exozodi_method=method,
+                    LIFE_local_zodi_model=local,
+                )
+                prepared = BatchedPlanningStar(comp, tl, 0, mode)
+                for epoch in (None, 0.0, 5.0, 15.4):
+                    coordinates = ((90 + (epoch or 0)) * u.deg, 30 * u.deg)
+                    with self.subTest(method=method, local=local, epoch=epoch):
+                        direct = comp.planning_information_rate(
+                            tl, 0, mode, coordinates, epoch=epoch
+                        )
+                        batched = prepared.rate(coordinates, epoch)
+                        self.assertEqual(batched.shape, direct.shape)
+                        np.testing.assert_allclose(
+                            batched, direct, rtol=1e-9, atol=1e-14
+                        )
+                        np.testing.assert_array_equal(batched[direct == 0], 0.0)
 
     def test_physical_completeness_contract(self):
         """Validate completeness with a fully initialized LIFE target list."""
@@ -77,17 +212,19 @@ class TestLIFECompleteness(unittest.TestCase):
         )
         variance = np.ones((2, 3, 2)) / u.s
 
-        times = LIFECompleteness.detection_times_from_rates(
+        times = LIFEOpticalSystem.calc_life_int_time(
             signal, variance, snr_threshold=5.0
         )
 
         self.assertEqual(times.shape, (2, 3))
         self.assertTrue(times.unit.is_equivalent(u.s))
 
-        expected = np.array([[1.0, np.inf, 12.5], [np.inf, 6.25, np.inf]])
+        expected = np.array([[1.0, np.nan, 12.5], [np.nan, 6.25, np.nan]])
         np.testing.assert_allclose(times.to_value(u.s), expected)
 
-        result = LIFECompleteness.detection_statistics(times, 2 * u.s)
+        seconds = times.to_value(u.s)
+        thresholds = np.where(np.isnan(seconds), np.inf, seconds) * u.s
+        result = LIFECompleteness.detection_statistics(thresholds, 2 * u.s)
         self.assertAlmostEqual(result["expected_detections"], 0.5)
         self.assertAlmostEqual(result["probability_at_least_one"], 0.5)
 
@@ -96,33 +233,33 @@ class TestLIFECompleteness(unittest.TestCase):
         signal = np.array([[[3.0, -3.0]]]) / u.s
         variance = np.ones((1, 1, 2)) / u.s
 
-        times = LIFECompleteness.detection_times_from_rates(
+        times = LIFEOpticalSystem.calc_life_int_time(
             signal, variance, snr_threshold=3.0
         )
 
         self.assertAlmostEqual(times[0, 0].to_value(u.s), 0.5)
 
     def test_unreachable_systematic_floor(self):
-        """Represent an unreachable detection threshold with infinity."""
+        """Return NaN when the optical systematic floor prevents detection."""
         signal = np.ones((1, 1, 2)) / u.s
         variance = np.ones((1, 1, 2)) / u.s
         systematic = np.ones((1, 1, 2)) / u.s
 
-        times = LIFECompleteness.detection_times_from_rates(
+        times = LIFEOpticalSystem.calc_life_int_time(
             signal,
             variance,
             snr_threshold=5.0,
             systematic_rates=systematic,
         )
 
-        self.assertTrue(np.isposinf(times[0, 0].value))
+        self.assertTrue(np.isnan(times[0, 0].value))
 
     def test_empty_planet_slots_from_rates(self):
         """Allow simulated universes containing no planetary slots."""
         signal = np.empty((3, 0, 2)) / u.s
         variance = np.empty((3, 0, 2)) / u.s
 
-        times = LIFECompleteness.detection_times_from_rates(
+        times = LIFEOpticalSystem.calc_life_int_time(
             signal, variance, snr_threshold=5.0
         )
 
@@ -136,26 +273,29 @@ class TestLIFECompleteness(unittest.TestCase):
         good_variance = np.ones((1, 1, 2)) / u.s
 
         with self.assertRaises(TypeError):
-            LIFECompleteness.detection_times_from_rates(
-                good_signal.value, good_variance, 5.0
-            )
+            LIFEOpticalSystem.calc_life_int_time(good_signal.value, good_variance, 5.0)
 
         with self.assertRaises(ValueError):
-            LIFECompleteness.detection_times_from_rates(
-                np.ones((1, 2)) / u.s,
-                np.ones((1, 2)) / u.s,
+            LIFEOpticalSystem.calc_life_int_time(
+                np.ones((1, 1, 0)) / u.s,
+                np.ones((1, 1, 0)) / u.s,
                 5.0,
             )
 
+        times = LIFEOpticalSystem.calc_life_int_time(
+            np.ones((1, 2)) / u.s, np.ones((1, 2)) / u.s, 5.0
+        )
+        np.testing.assert_allclose(times.to_value(u.s), [12.5])
+
         with self.assertRaises(ValueError):
-            LIFECompleteness.detection_times_from_rates(
+            LIFEOpticalSystem.calc_life_int_time(
                 good_signal,
                 np.ones((1, 1, 1)) / u.s,
                 5.0,
             )
 
         with self.assertRaises(ValueError):
-            LIFECompleteness.detection_times_from_rates(good_signal, good_variance, 0.0)
+            LIFEOpticalSystem.calc_life_int_time(good_signal, good_variance, 0.0)
 
     def test_detection_statistics(self):
         """Distinguish expected yield and at-least-one probability."""
@@ -300,8 +440,8 @@ class TestLIFECompleteness(unittest.TestCase):
             self.make_planet_universe(0),
         ]
 
-        times = LIFECompleteness.detection_times_from_survey(
-            survey, observing, universes, 2 * u.h
+        times = LIFECompleteness.detection_times_from_evaluator(
+            survey.get_life_detection_metrics, observing, universes, 2 * u.h
         )
 
         self.assertEqual(times.shape, (3, 2))
@@ -367,8 +507,8 @@ class TestLIFECompleteness(unittest.TestCase):
             self.make_planet_universe(0),
         ]
 
-        times = LIFECompleteness.detection_times_from_survey(
-            survey, observing, universes, 1 * u.h
+        times = LIFECompleteness.detection_times_from_evaluator(
+            survey.get_life_detection_metrics, observing, universes, 1 * u.h
         )
 
         self.assertEqual(times.shape, (2, 0))
@@ -380,7 +520,9 @@ class TestLIFECompleteness(unittest.TestCase):
         observing = {"wavelengths": np.array([10.0, 12.0]) * u.um}
 
         with self.assertRaises(ValueError):
-            LIFECompleteness.detection_times_from_survey(survey, observing, [], 1 * u.h)
+            LIFECompleteness.detection_times_from_evaluator(
+                survey.get_life_detection_metrics, observing, [], 1 * u.h
+            )
 
         invalid = self.make_planet_universe(1)
         invalid["planet_spectral_fluxes"] = (
@@ -388,8 +530,8 @@ class TestLIFECompleteness(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ValueError, "Planet spectra"):
-            LIFECompleteness.detection_times_from_survey(
-                survey, observing, [invalid], 1 * u.h
+            LIFECompleteness.detection_times_from_evaluator(
+                survey.get_life_detection_metrics, observing, [invalid], 1 * u.h
             )
 
     def test_invalid_survey_detection_time(self):
@@ -402,8 +544,8 @@ class TestLIFECompleteness(unittest.TestCase):
         observing = {"wavelengths": np.array([10.0, 12.0]) * u.um}
 
         with self.assertRaisesRegex(ValueError, "invalid detection times"):
-            LIFECompleteness.detection_times_from_survey(
-                survey,
+            LIFECompleteness.detection_times_from_evaluator(
+                survey.get_life_detection_metrics,
                 observing,
                 [self.make_planet_universe(1)],
                 1 * u.h,
@@ -1233,8 +1375,8 @@ class TestLIFECompleteness(unittest.TestCase):
             "planet_spectral_fluxes": inputs["planet_spectral_fluxes"],
         }
 
-        actual = LIFECompleteness.detection_times_from_survey(
-            survey, observing, [universe], observation_time
+        actual = LIFECompleteness.detection_times_from_evaluator(
+            survey.get_life_detection_metrics, observing, [universe], observation_time
         )
 
         expected = survey.get_life_detection_metrics(**inputs)[

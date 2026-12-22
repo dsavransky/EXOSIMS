@@ -928,6 +928,20 @@ class TestLIFEOpticalSystem(unittest.TestCase):
                 rotation_fractions=np.array([0.4, 0.4]),
             )
 
+    def test_calc_life_channel_snr_squared(self):
+        """Verify broadcasted analytic channel information and zero noise."""
+        numerator = np.array([[4.0, 0.0], [16.0, 0.0]])
+        denominator = np.array([2.0, 0.0])
+        expected = np.array([[2.0, 0.0], [8.0, 0.0]])
+        calculate = LIFEOpticalSystem.calc_life_channel_snr_squared
+        np.testing.assert_array_equal(calculate(numerator, denominator), expected)
+        original = numerator.copy()
+        result = calculate(numerator, denominator, out=numerator)
+        self.assertIs(result, numerator)
+        np.testing.assert_array_equal(result, expected)
+        with self.assertRaises(ValueError):
+            calculate(original, np.zeros(2))
+
     def test_calc_life_snr(self):
         """Verify photon-limited and systematic-limited SNR."""
         life = LIFEOpticalSystem.__new__(LIFEOpticalSystem)

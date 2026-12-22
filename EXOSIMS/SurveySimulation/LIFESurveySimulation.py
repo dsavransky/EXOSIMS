@@ -6,7 +6,6 @@ from pathlib import Path
 
 import astropy.units as u
 import numpy as np
-from astropy.coordinates import BarycentricMeanEcliptic
 from astropy.time import Time
 
 from EXOSIMS.Prototypes.SurveySimulation import SurveySimulation
@@ -59,9 +58,9 @@ class LIFESurveySimulation(SurveySimulation):
         life_linearj_revisits (bool):
             Enable cumulative LinearJ revisits, default True.
         life_mgg_top3 (bool):
-            Enable three-pass Top3 MGG-W refinement, default True.
+            Enable three-pass Top3 MGG refinement, default True.
         life_temporal_cache_dir (str or None):
-            Optional verified fixed-geometry temporal cache for MGG-W.
+            Optional verified fixed-geometry temporal cache for MGG.
         life_temporal_cache_config_hash (str or None):
             Expected SHA-256 configuration fingerprint for that cache.
         **specs (dict):
@@ -69,7 +68,7 @@ class LIFESurveySimulation(SurveySimulation):
 
     Attributes:
         life_linearj_revisits (bool): LinearJ revisit switch.
-        life_mgg_top3 (bool): MGG-W refinement switch.
+        life_mgg_top3 (bool): MGG refinement switch.
         life_temporal_cache_dir (str or None): Optional archived rate cache path.
         life_temporal_cache_config_hash (str or None): Expected cache fingerprint.
     """
@@ -171,6 +170,7 @@ class LIFESurveySimulation(SurveySimulation):
             )
         self._life_scheduling_config = None
         self._life_snr_squared = None
+        self._life_last_visit_snr = None
         super().__init__(scriptfile=scriptfile, **parent, **specs)
         self._outspec.update(
             life_linearj_revisits=self.life_linearj_revisits,
@@ -233,8 +233,7 @@ class LIFESurveySimulation(SurveySimulation):
             obs.has_earth_pos_interp = previous
         if prepared is not None:
             return prepared.rate(coordinates, epoch if evolve else None)
-        return scheduling.planning_information_rate(
-            self.Completeness,
+        return self.Completeness.planning_information_rate(
             tl,
             star,
             self._life_scheduling_config["mode"],
@@ -289,6 +288,8 @@ class LIFESurveySimulation(SurveySimulation):
             rewindPlanets = False
 
         self._life_scheduling_config = None
+        self._life_snr_squared = None
+        self._life_last_visit_snr = None
 
         return super().reset_sim(
             genNewPlanets=False,
@@ -449,13 +450,9 @@ class LIFESurveySimulation(SurveySimulation):
         absolute_longitude = None
 
         if mode.get("LIFE_local_zodi_model", "mennesson") == "jwst":
-            if getattr(TL, "coords", None) is None:
-                raise ValueError("JWST requires absolute target coordinates.")
-
-            ecliptic = TL.coords[sInd].transform_to(BarycentricMeanEcliptic())
-
-            absolute_longitude = ecliptic.lon
-            local_zodi_latitude = ecliptic.lat
+            absolute_longitude, local_zodi_latitude = OS.get_jwst_zodi_coordinates(
+                TL, sInd
+            )
 
         return OS.get_life_zodiacal_rates(
             zodiacal_light=ZL,
@@ -708,39 +705,25 @@ class LIFESurveySimulation(SurveySimulation):
 
             if policy in scheduling.WINDOWED_POLICIES:
                 visit = scheduling.next_windowed_visit(config, visited)
-
-                if visit is None or visit.departure <= now:
+                if visit is None:
                     return False
-
-                return TK.allocate_time(
-                    (visit.departure - now) * u.day,
-                    addExoplanetObsTime=(self.defaultAddExoplanetObsTime),
-                )
-
-            if config["objective"] == "P" and policy == "ayo":
+                epoch = visit.departure
+            elif config["objective"] == "P" and policy == "ayo":
                 epoch, actions, _ = scheduling.static_probability_actions(
                     self, now, visited
                 )
-
-                if not actions or epoch <= now:
+                if not actions:
                     return False
-
-                return TK.allocate_time(
-                    (epoch - now) * u.day,
-                    addExoplanetObsTime=(self.defaultAddExoplanetObsTime),
-                )
-
-            epoch, actions = self._life_future_actions(
-                now,
-                visited,
-            )
-
-            if not actions and "recovery_options" in config:
-                epoch, actions = scheduling.recovery_future_actions(self, now, visited)
-
-            if not actions or epoch <= now:
+            else:
+                epoch, actions = self._life_future_actions(now, visited)
+                if not actions and "recovery_options" in config:
+                    epoch, actions = scheduling.recovery_future_actions(
+                        self, now, visited
+                    )
+                if not actions:
+                    return False
+            if epoch <= now:
                 return False
-
             return TK.allocate_time(
                 (epoch - now) * u.day,
                 addExoplanetObsTime=self.defaultAddExoplanetObsTime,
@@ -863,138 +846,6 @@ class LIFESurveySimulation(SurveySimulation):
 
         return True
 
-    def initialize_life_bilp(
-        self, budget, mode, objective="E", thresholds=None, reference_times=None
-    ):
-        """Select a fixed-exposure LIFE target subset using BILP.
-
-        Args:
-            budget (astropy.units.Quantity):
-                Total available observing time, including overhead.
-            mode (dict):
-                LIFE reference detection observing mode.
-            objective (str):
-                Mission objective, expected yield ("E") or detection
-                probability ("P").
-            thresholds (numpy.ndarray or None):
-                First-detection time thresholds in days for the
-                probability objective.
-            reference_times (astropy.units.Quantity or None):
-                Reference integration times for all targets. Defaults
-                to TargetList.int_tmin.
-
-        Returns:
-            astropy.units.Quantity:
-                Initial science integration times in days, with zero
-                assigned to unselected targets.
-
-        Notes:
-            Adapted from the fixed-time BILP initialization in
-            EXOSIMS SLSQPScheduler. Uses exact expected planet
-            counts from the independent planning population.
-
-            This is a static allocation, not a chronological schedule.
-        """
-        return scheduling.initialize_life_bilp(
-            self,
-            budget,
-            mode,
-            objective=objective,
-            thresholds=thresholds,
-            reference_times=reference_times,
-        )
-
-    def initialize_life_slsqp(
-        self, budget, mode, n_bins=400, objective="E", thresholds=None
-    ):
-        """Choose the better of upstream-style fixed-time and fixed-epsilon seeds."""
-        return scheduling.initialize_life_slsqp(
-            self,
-            budget,
-            mode,
-            n_bins=n_bins,
-            objective=objective,
-            thresholds=thresholds,
-        )
-
-    def life_expected_yield_objective(self, t, sInds, mode):
-        """Return the LIFE SLSQP objective and analytical Jacobian.
-
-        Args:
-            t (numpy.ndarray):
-                Science integration times in days, without units.
-            sInds (numpy.ndarray):
-                Target-star indices aligned with the integration times.
-            mode (dict):
-                LIFE reference detection observing mode.
-
-        Returns:
-            tuple:
-                Negative expected detection count and its gradient
-                with respect to integration times in days.
-
-        Notes:
-            Adapted from the EXOSIMS SLSQPScheduler
-            objective and Jacobian. Both are evaluated together to
-            avoid redundant completeness calculations.
-
-            Continuous completeness must be configured before use.
-            Zero-time targets are retained in the gradient.
-        """
-        return scheduling.life_expected_yield_objective(
-            self,
-            t,
-            sInds,
-            mode,
-        )
-
-    def optimize_life_expected_yield(
-        self,
-        budget,
-        mode,
-        n_bins=400,
-        objective="E",
-        thresholds=None,
-    ):
-        """Optimize LIFE E or P using BILP and SLSQP.
-
-        Args:
-            budget (astropy.units.Quantity):
-                Total available observing time, including overhead.
-            mode (dict):
-                LIFE reference detection observing mode.
-            n_bins (int):
-                Number of time intervals for continuous completeness.
-            objective (str):
-                Mission objective, expected yield ("E") or detection
-                probability ("P").
-            thresholds (numpy.ndarray or None):
-                First-detection time thresholds in days for the
-                probability objective.
-
-        Returns:
-            astropy.units.Quantity:
-                Optimized science integration times in days for all targets.
-
-        Notes:
-            Uses the better of fixed-time and fixed-epsilon BILP seeds.
-            Observation overhead is charged for active targets.
-
-            The final allocation is evaluated using exact population
-            statistics. Retain the BILP allocation if SLSQP reduces
-            the exact selected mission objective.
-
-            This is a static allocation over all target indices.
-        """
-        return scheduling.optimize_life_expected_yield(
-            self,
-            budget,
-            mode,
-            n_bins=n_bins,
-            objective=objective,
-            thresholds=thresholds,
-        )
-
     def configure_life_chronological_policy(
         self,
         policy="mgg",
@@ -1004,19 +855,164 @@ class LIFESurveySimulation(SurveySimulation):
         objective="E",
         recover_unused_time=False,
     ):
-        """Configure MGG-W, AYO, SLSQP-W or LinearJ for objective E or P."""
-        return scheduling.configure_life_chronological_policy(
-            self,
-            policy=policy,
+        """Configure a LIFE detection policy at mission start.
+
+        Args:
+            policy (str): Scheduler name: mgg, ayo, slsqp, or linearj.
+            ayo_candidate_limit (int): Maximum number of AYO candidate exposures.
+            random_seed (int): LinearJ tie-breaking seed.
+            n_bins (int): Completeness interpolation resolution.
+            objective (str): Expected yield (E) or joint detection probability (P).
+            recover_unused_time (bool): Enable AYO recovery of unused mission time.
+
+        Returns:
+            None: Sets the mission planning configuration and planned allocation.
+        """
+        if policy not in ("ayo", *scheduling.WINDOWED_POLICIES):
+            raise ValueError("Unknown LIFE scheduling policy.")
+
+        if objective not in ("E", "P"):
+            raise ValueError("Objective must be E or P.")
+
+        if self.TimeKeeping.currentTimeNorm != 0 * u.day:
+            raise ValueError("Configure the policy at mission start.")
+
+        if np.any(self.starVisits):
+            raise ValueError("Configure the policy before observations.")
+
+        self._initialize_life_planning(
             ayo_candidate_limit=ayo_candidate_limit,
-            random_seed=random_seed,
-            n_bins=n_bins,
-            objective=objective,
-            recover_unused_time=recover_unused_time,
         )
 
+        config = self._life_scheduling_config
+        config["policy"] = policy
+        config["objective"] = objective
+
+        if objective == "P":
+            thresholds = np.stack(
+                [
+                    np.min(matrix, axis=1, initial=np.inf)
+                    for matrix in config["planning_matrices"]
+                ]
+            )
+
+            config["coverage_thresholds"] = thresholds
+            config["covered"] = np.zeros(thresholds.shape[1], dtype=bool)
+
+        if not isinstance(recover_unused_time, (bool, np.bool_)):
+            raise ValueError("Recovery configuration must be boolean.")
+
+        if recover_unused_time:
+            if policy != "ayo":
+                raise ValueError("Recovery is supported only for AYO.")
+
+            config["recovery_options"] = config["options"].copy()
+            config["recovery_visits"] = []
+
+            if objective == "P":
+                config["recovery_covered"] = np.zeros_like(config["covered"])
+
+        TL = self.TargetList
+        comp = self.Completeness
+        mode = config["mode"]
+
+        budget = config["end"]
+        overhead = config["overhead"]
+        multiplier = config["multiplier"]
+
+        if policy == "linearj":
+            sInds = np.arange(TL.nStars)
+
+            reference = (
+                self.calc_targ_intTime(
+                    sInds,
+                    self.TimeKeeping.currentTimeAbs
+                    + np.full(TL.nStars, overhead) * u.day,
+                    mode,
+                )
+                .to_value(u.day)
+                .copy()
+            )
+
+            reference[~np.isin(sInds, self.intTimeFilterInds)] = np.nan
+
+        if policy in scheduling.WINDOWED_POLICIES:
+            windows = scheduling.windows_from_keepout(
+                config["grid"],
+                self.koMaps[mode["syst"]["name"]],
+            )
+
+        if policy == "linearj":
+            allocation = scheduling.plan_linearj(
+                self, config, reference, windows, random_seed
+            )
+        elif policy == "mgg":
+            allocation = scheduling.plan_mgg(self, config, windows)
+        elif policy == "slsqp":
+            allocation = scheduling.plan_windowed_slsqp(self, config, windows, n_bins)
+        else:
+            allocation = scheduling.plan_ayo(self, config, n_bins)
+
+        if (
+            allocation.shape != (TL.nStars,)
+            or np.any(~np.isfinite(allocation))
+            or np.any(allocation < 0)
+            or (
+                not config.get("linearj_revisits")
+                and np.any(allocation > config["cutoff"] + 1e-9)
+            )
+        ):
+            raise RuntimeError("Invalid LIFE allocation.")
+
+        if config.get("linearj_revisits"):
+            charged = sum(
+                overhead + multiplier * v.exposure for v in config["windowed_visits"]
+            )
+        else:
+            charged = multiplier * np.sum(allocation) + overhead * np.count_nonzero(
+                allocation
+            )
+
+        if charged > budget + 1e-9:
+            raise RuntimeError("LIFE allocation exceeded the budget.")
+
+        config["planned_allocation"] = allocation.copy()
+
+        if config.get("linearj_revisits"):
+            yields = np.zeros(TL.nStars)
+            for record in config["linearj_diagnostics"]:
+                yields[record["star_index"]] += record["expected_yield"]
+            statistics = {"expected_detections": yields}
+        else:
+            statistics = comp.get_ppop_detection_statistics(
+                allocation * u.day,
+                TL,
+                np.arange(TL.nStars),
+                mode,
+            )
+
+        config["options"] = [
+            (
+                (
+                    np.array([exposure]),
+                    np.array([reward]),
+                    np.array([reward / (overhead + multiplier * exposure)]),
+                )
+                if exposure > 0 and reward > 0
+                else (np.empty(0), np.empty(0), np.empty(0))
+            )
+            for exposure, reward in zip(allocation, statistics["expected_detections"])
+        ]
+
     def _initialize_life_planning(self, ayo_candidate_limit=8):
-        """Prepare shared planning matrices, visibility and exposure options."""
+        """Prepare shared planning matrices, visibility and exposure options.
+
+        Args:
+            ayo_candidate_limit (int): Maximum AYO candidate count.
+
+        Returns:
+            None: Stores planning data in the scheduling configuration.
+        """
         if not isinstance(ayo_candidate_limit, int) or ayo_candidate_limit < 1:
             raise ValueError("ayo_candidate_limit must be a positive integer.")
 
@@ -1187,7 +1183,18 @@ class LIFESurveySimulation(SurveySimulation):
         expected_yield=False,
         options=None,
     ):
-        """Return feasible target and exposure choices at a future epoch."""
+        """Return feasible target and exposure choices at a future epoch.
+
+        Args:
+            now (float): Mission epoch in days before observation overhead.
+            visited (set): Previously observed star indices.
+            covered (numpy.ndarray, optional): Boolean universe coverage.
+            expected_yield (bool): Rank by expected detections instead of P.
+            options (list, optional): Exposure, reward and rate arrays per star.
+
+        Returns:
+            list: Tuples of star index, exposure in days, cost in days and reward.
+        """
         config = self._life_scheduling_config
 
         if expected_yield:
@@ -1297,8 +1304,21 @@ class LIFESurveySimulation(SurveySimulation):
 
         return actions
 
-    def _life_future_actions(self, now, visited, covered=None, *, expected_yield=False):
-        """Find the next feasible epoch, including forced waiting."""
+    def _life_future_actions(
+        self, now, visited, covered=None, *, expected_yield=False, options=None
+    ):
+        """Find the next feasible epoch, including forced waiting.
+
+        Args:
+            now (float): Current mission time in days.
+            visited (set): Previously observed star indices.
+            covered (numpy.ndarray, optional): Boolean universe coverage.
+            expected_yield (bool): Rank by expected detections instead of P.
+            options (list, optional): Exposure, reward and rate arrays per star.
+
+        Returns:
+            tuple: Mission epoch in days or None, and feasible actions.
+        """
         config = self._life_scheduling_config
 
         if expected_yield:
@@ -1306,17 +1326,26 @@ class LIFESurveySimulation(SurveySimulation):
         elif covered is None:
             covered = config.get("covered")
 
+        recovery = options is not None
+        if options is None:
+            options = config["options"]
+        elif not any(
+            i not in visited and option[0].size > 0 for i, option in enumerate(options)
+        ):
+            return None, []
+
         actions = self._life_candidate_actions(
             now,
             visited,
             covered=covered,
             expected_yield=expected_yield,
+            **({"options": options} if recovery else {}),
         )
 
         if actions:
             return now, actions
 
-        if covered is not None:
+        if covered is not None and not recovery:
             # Avoid scanning future epochs when no remaining target
             # can cover an additional universe at any candidate time.
             if not any(
@@ -1325,13 +1354,12 @@ class LIFESurveySimulation(SurveySimulation):
                 and np.any(
                     ~covered & (config["coverage_thresholds"][i] <= option[0][-1])
                 )
-                for i, option in enumerate(config["options"])
+                for i, option in enumerate(options)
             ):
                 return None, []
 
-        if not any(
-            i not in visited and option[0].size > 0
-            for i, option in enumerate(config["options"])
+        if not recovery and not any(
+            i not in visited and option[0].size > 0 for i, option in enumerate(options)
         ):
             return None, []
 
@@ -1347,6 +1375,7 @@ class LIFESurveySimulation(SurveySimulation):
                 visited,
                 covered=covered,
                 expected_yield=expected_yield,
+                **({"options": options} if recovery else {}),
             )
 
             if actions:
@@ -1355,15 +1384,109 @@ class LIFESurveySimulation(SurveySimulation):
         return None, []
 
     def _select_life_action(self, now, visited):
-        """Select the next feasible scheduled observation."""
-        return scheduling._select_life_action(
-            self,
-            now,
-            visited,
+        """Select the next feasible scheduled observation.
+
+        Args:
+            now (float): Current mission time in days.
+            visited (set): Previously observed star indices.
+
+        Returns:
+            tuple or None: Star index, exposure and cost in days, and reward.
+        """
+        config = self._life_scheduling_config
+        config["recovery_active"] = False
+
+        if config["policy"] in scheduling.WINDOWED_POLICIES:
+            visit = scheduling.next_windowed_visit(config, visited)
+
+            if visit is None:
+                return None
+
+            if now < visit.departure - 1e-10:
+                return None
+
+            if now > visit.departure + 1e-9:
+                raise RuntimeError(
+                    "Visibility-aware scheduler missed a reserved visit."
+                )
+
+            if config.get("linearj_revisits"):
+                record = config["linearj_diagnostics"][config["visit_cursor"]]
+                reward = record["expected_yield"]
+                if config["objective"] == "P" and record["marginal_probability"] > 0:
+                    reward = record["marginal_probability"]
+            else:
+                if "temporal_counts" in config:
+                    counts = config["temporal_counts"][visit.star]
+                else:
+                    matrix = config["planning_matrices"][visit.star]
+                    counts = np.count_nonzero(matrix <= visit.exposure, axis=1)
+                reward = scheduling.mission_reward(counts)
+                if config["objective"] == "P":
+                    marginal = scheduling.mission_reward(counts, "P", config["covered"])
+                    if marginal > 0:
+                        reward = marginal
+
+            return (
+                visit.star,
+                visit.exposure,
+                config["overhead"] + config["multiplier"] * visit.exposure,
+                reward,
+            )
+
+        if config["policy"] != "ayo":
+            raise ValueError("Invalid LIFE scheduling policy.")
+
+        if config["objective"] == "P":
+            epoch, actions, recovered = scheduling.static_probability_actions(
+                self, now, visited
+            )
+
+            if not actions or epoch > now + 1e-9:
+                return None
+
+            config["recovery_active"] = recovered
+            return actions[0]
+
+        actions = self._life_candidate_actions(now, visited)
+
+        if not actions:
+            if "recovery_options" in config:
+                _, planned = self._life_future_actions(now, visited)
+
+                if not planned:
+                    epoch, recovered = scheduling.recovery_future_actions(
+                        self, now, visited
+                    )
+
+                    if recovered and epoch <= now + 1e-9:
+                        config["recovery_active"] = True
+                        return recovered[0]
+
+            return None
+
+        epoch, actions = self._life_future_actions(now, visited)
+
+        return min(
+            actions[: config["ayo_candidate_limit"]],
+            key=lambda a: (
+                -a[3] / (epoch + a[2] - now),
+                -a[3],
+                a[0],
+                a[1],
+            ),
         )
 
     def _next_life_scheduled_target(self, mode):
-        """Execute the first scheduling decision."""
+        """Execute the first scheduling decision.
+
+        Args:
+            mode (dict): Active detection observing mode.
+
+        Returns:
+            tuple: DRM dictionary, star index, integration time and wait time.
+                The last three entries are None if no observation is selected.
+        """
         config = self._life_scheduling_config
         TK = self.TimeKeeping
 
@@ -1627,9 +1750,9 @@ class LIFESurveySimulation(SurveySimulation):
                 Eligible unvisited target-star indices.
 
         Notes:
-            LIFE revisit completeness is not yet implemented. Each target
-            may be observed at most once, irrespective of an inherited
-            nVisitsMax value greater than one.
+            This filter applies to single-visit target selection. Configured
+            LinearJ revisit scheduling uses its own cumulative detection
+            accounting and native visit limit.
         """
         sInds = np.atleast_1d(np.asarray(sInds, dtype=int))
 

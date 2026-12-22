@@ -13,6 +13,56 @@ KENNEDY_TEMPERATURE_1AU_K = 278.3
 KENNEDY_SUBLIMATION_TEMPERATURE_K = 1500.0
 
 
+def _positive_distance(star_distance):
+    """Require a finite positive scalar stellar distance.
+
+    Args:
+        star_distance (astropy.units.Quantity): Stellar distance.
+
+    Returns:
+        float: Distance in metres.
+    """
+    distance = star_distance.to_value(u.m)
+    if np.ndim(distance) != 0 or not np.isfinite(distance) or distance <= 0:
+        raise ValueError("star_distance must be finite and positive.")
+    return distance
+
+
+def _positive_wavelengths(wavelengths):
+    """Validate spectral-bin centres after the caller checks their type.
+
+    Args:
+        wavelengths (astropy.units.Quantity): Scalar or 1D wavelengths.
+
+    Returns:
+        astropy.units.Quantity: Nonempty 1D positive wavelengths in metres.
+    """
+    wavelength = np.atleast_1d(wavelengths.to(u.m))
+    if (
+        wavelength.ndim != 1
+        or wavelength.size == 0
+        or not np.all(np.isfinite(wavelength.value))
+        or np.any(wavelength.value <= 0)
+    ):
+        raise ValueError("wavelengths must be finite and positive.")
+    return wavelength
+
+
+def _planck_photons(wavelength, temperature):
+    """Evaluate Planck photon spectral radiance with broadcast-compatible inputs.
+
+    Args:
+        wavelength (astropy.units.Quantity): Wavelengths in length units.
+        temperature (astropy.units.Quantity): Blackbody temperatures in K.
+
+    Returns:
+        astropy.units.Quantity: Photon spectral radiance per unit wavelength.
+    """
+    exponent = (h * c / (wavelength * k_B * temperature)).decompose().value
+    with np.errstate(over="ignore"):
+        return 2.0 * c * u.photon / (wavelength**4 * u.sr * np.expm1(exponent))
+
+
 class LIFEZodiacalLight(Mennesson):
     """LIFE zodiacal-light model extending Mennesson.
 
@@ -224,14 +274,7 @@ class LIFEZodiacalLight(Mennesson):
         ):
             raise TypeError("wavelengths, longitude, and latitude need units.")
 
-        wavelength = np.atleast_1d(wavelengths.to(u.m))
-        if (
-            wavelength.ndim != 1
-            or wavelength.size == 0
-            or not np.all(np.isfinite(wavelength.value))
-            or np.any(wavelength.value <= 0)
-        ):
-            raise ValueError("wavelengths must be finite and positive.")
+        wavelength = _positive_wavelengths(wavelengths)
 
         lon = np.asarray(longitude.to_value(u.rad))
         lat = np.asarray(latitude.to_value(u.rad))
@@ -314,26 +357,12 @@ class LIFEZodiacalLight(Mennesson):
         )
         geometry = np.sqrt(np.pi / elongation / geometry_denominator)
 
-        # Planck photon spectral radiance, in photons / (s m2 um sr).
-        def planck_photons(temperature: u.Quantity) -> u.Quantity:
-            """Evaluate the photon form of the Planck function.
-
-            Args:
-                temperature (astropy.units.Quantity):
-                    Blackbody temperature in K.
-
-            Returns:
-                astropy.units.Quantity:
-                    Blackbody photon spectral radiance.
-            """
-            exponent = (h * c / (wavelength * k_B * temperature)).decompose().value
-            with np.errstate(over="ignore"):
-                return (
-                    2.0 * c * u.photon / (wavelength**4 * u.sr * np.expm1(exponent))
-                ).to(radiance_unit)
-
-        thermal = planck_photons(265.0 * u.K)
-        scattered = 0.22 * (0.00465047 / 1.5) ** 2 * planck_photons(5777.0 * u.K)
+        thermal = _planck_photons(wavelength, 265.0 * u.K).to(radiance_unit)
+        scattered = (
+            0.22
+            * (0.00465047 / 1.5) ** 2
+            * _planck_photons(wavelength, 5777.0 * u.K).to(radiance_unit)
+        )
         return (4.0e-8 * geometry * (thermal + scattered)).to(radiance_unit)
 
     @staticmethod
@@ -378,10 +407,7 @@ class LIFEZodiacalLight(Mennesson):
             astropy.units.Quantity:
                 Inner angular dust radius in radians.
         """
-        distance = star_distance.to_value(u.m)
-
-        if np.ndim(distance) != 0 or not np.isfinite(distance) or distance <= 0:
-            raise ValueError("star_distance must be finite and positive.")
+        distance = _positive_distance(star_distance)
 
         radius = self.get_exozodi_inner_radius(star_luminosity)
 
@@ -686,18 +712,9 @@ class LIFEZodiacalLight(Mennesson):
         ):
             raise ValueError("sky_positions must have shape (n_sky, 2).")
 
-        wavelength_m = np.atleast_1d(wavelengths.to(u.m))
-        if (
-            wavelength_m.ndim != 1
-            or wavelength_m.size == 0
-            or not np.all(np.isfinite(wavelength_m.value))
-            or np.any(wavelength_m.value <= 0)
-        ):
-            raise ValueError("wavelengths must be finite and positive.")
+        wavelength_m = _positive_wavelengths(wavelengths)
 
-        distance_m = star_distance.to_value(u.m)
-        if np.ndim(distance_m) != 0 or not np.isfinite(distance_m) or distance_m <= 0:
-            raise ValueError("star_distance must be finite and positive.")
+        distance_m = _positive_distance(star_distance)
 
         if isinstance(star_luminosity, u.Quantity):
             luminosity = float(star_luminosity.to_value(u.Lsun))
@@ -741,20 +758,7 @@ class LIFEZodiacalLight(Mennesson):
             sigma_zero * zodi_level * (safe_radius_au / reference_radius_au) ** (-alpha)
         )
 
-        # Planck law expressed in photon spectral radiance.
-        exponent = (
-            (h * c / (wavelength_m[None, :] * k_B * temperature[:, None]))
-            .decompose()
-            .value
-        )
-
-        with np.errstate(over="ignore"):
-            blackbody = (
-                2.0
-                * c
-                * u.photon
-                / (wavelength_m[None, :] ** 4 * u.sr * np.expm1(exponent))
-            )
+        blackbody = _planck_photons(wavelength_m[None, :], temperature[:, None])
 
         radiance = np.where(valid, sigma, 0.0)[:, None] * blackbody
 

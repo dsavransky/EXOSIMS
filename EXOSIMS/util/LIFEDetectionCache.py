@@ -1,15 +1,26 @@
 """Persistent storage for LIFE population detection-time matrices."""
 
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
 import shutil
 import tempfile
 
+import astropy.units as u
 import numpy as np
+
+
+def _json_sha256(payload):
+    """Hash deterministic JSON bytes for both cache schemas."""
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class LIFEDetectionCache:
@@ -53,19 +64,7 @@ class LIFEDetectionCache:
             str:
                 SHA-256 fingerprint of the inputs and cache schema version.
         """
-        payload = {
-            "schema_version": cls.SCHEMA_VERSION,
-            "inputs": inputs,
-        }
-
-        encoded = json.dumps(
-            payload,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
-
-        return hashlib.sha256(encoded).hexdigest()
+        return _json_sha256({"schema_version": cls.SCHEMA_VERSION, "inputs": inputs})
 
     @staticmethod
     def validate(matrix, n_universes):
@@ -102,7 +101,7 @@ class LIFEDetectionCache:
         if not entry.exists():
             return None
 
-        metadata = json.loads((entry / "metadata.json").read_text())
+        metadata = _json(entry / "metadata.json")
 
         if metadata["fingerprint"] != key:
             raise ValueError("Cache fingerprint mismatch.")
@@ -409,10 +408,7 @@ class LIFETemporalDetectionCache:
         self._loaded = OrderedDict()
         m = _json(self.directory / "manifest.json")
         p = m["provenance"]
-        encoded = json.dumps(
-            p, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-        config_hash = hashlib.sha256(encoded).hexdigest()
+        config_hash = _json_sha256(p)
         _require(
             m["status"] == "passed"
             and m["config_hash"] == config_hash
@@ -626,3 +622,158 @@ class LIFETemporalDetectionCache:
         if len(self._loaded) > self.max_loaded_stars:
             self._loaded.popitem(last=False)
         return result
+
+
+_RUNTIME_KEYS = {
+    "verbose",
+    "logfile",
+    "loglevel",
+    "nopar",
+    "checkInputs",
+    "logger",
+    "seed",
+    "ppop_universe_id",
+    "LIFE_local_zodi_planning",
+    "life_temporal_cache_dir",
+    "life_temporal_cache_config_hash",
+    "life_mgg_top3",
+    "life_linearj_revisits",
+    "cachedir",
+    "life_detection_cache_dir",
+}
+
+
+def _validate_specs(original, current, inputs=None):
+    """Require archived input specs, apart from explicit run-only keys.
+
+    Duration and target-subset changes require separate geometry checks.
+    File-backed settings may move only when their content hashes agree.
+
+    Args:
+        original (dict): Archived mission inputs.
+        current (dict): Live mission inputs.
+        inputs (dict or None): Archived input file checksums.
+    """
+    from EXOSIMS.Prototypes.SurveySimulation import SurveySimulation
+
+    # The LIFE constructor explicitly forwards inherited defaults. Compare
+    # them by their effective values, not by whether JSON supplied each key.
+    defaults = {
+        k: p.default
+        for k, p in inspect.signature(SurveySimulation.__init__).parameters.items()
+        if k not in ("self", "scriptfile") and p.default is not inspect.Parameter.empty
+    }
+
+    def relevant(specs):
+        result = {k: v for k, v in specs.items() if k not in _RUNTIME_KEYS}
+        for key, value in defaults.items():
+            if key not in _RUNTIME_KEYS:
+                result.setdefault(key, value)
+        if "completeness_specs" in result:
+            result["completeness_specs"] = {
+                k: v
+                for k, v in result["completeness_specs"].items()
+                if k not in ("cachedir", "verbose")
+            }
+        if current.get("nopar") and "modules" in result:
+            # MissionSim may replace only the nonphysical ensemble driver.
+            result["modules"] = dict(result["modules"])
+            result["modules"].pop("SurveyEnsemble", None)
+        return result
+
+    original, current = deepcopy(original), deepcopy(current)
+    for key, entry in (inputs or {}).items():
+        if not key.startswith("specs."):
+            continue
+        parts = key.split(".")[1:]
+
+        def location(specs):
+            parent = specs
+            for part in parts[:-1]:
+                parent = parent[int(part) if isinstance(parent, list) else part]
+            leaf = int(parts[-1]) if isinstance(parent, list) else parts[-1]
+            return parent, leaf
+
+        try:
+            old, old_key = location(original)
+            live, live_key = location(current)
+            path = Path(live[live_key]).expanduser()
+            digest = entry["sha256"]
+            if not path.is_file() or file_sha256(path) != digest:
+                raise ValueError(f"Temporal input content differs: {key}.")
+        except (KeyError, IndexError, TypeError, OSError) as exc:
+            raise ValueError(f"Temporal input unavailable: {key}.") from exc
+        old[old_key] = live[live_key] = digest
+
+    a, b = relevant(original), relevant(current)
+    if a != b:
+        changed = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+        raise ValueError("Temporal cache mission specs differ: " + ", ".join(changed))
+
+
+def _load_temporal_planning(
+    ss, current_specs, directory, *, expected_config_hash, progress=None
+):
+    """Bind a verified temporal cache to a survey's planning inputs.
+
+    Args:
+        ss (LIFESurveySimulation): Initialized survey.
+        current_specs (dict): Current input configuration.
+        directory (str or pathlib.Path): Cache root.
+        expected_config_hash (str): Expected archive fingerprint.
+        progress (callable or None): Optional progress callback.
+
+    Returns:
+        tuple: Ordered temporal stars, verified cache fingerprint and callback.
+    """
+    tl = ss.TargetList
+    cache = LIFETemporalDetectionCache(
+        directory,
+        expected_config_hash=expected_config_hash,
+        max_loaded_stars=max(1, int(tl.nStars)),
+    )
+    cache.validate_physics()
+    cache.geometry_support(tl.Name, ss.TimeKeeping.missionLife.to_value(u.day))
+    original = _json(cache.directory / "input_specs.json")
+    current_specs = dict(current_specs)
+    # The full catalog and geometry identities are verified independently.
+    # Only the mission horizon and explicit target selection may differ.
+    for key in ("missionLife", "cherryPickStars"):
+        current_specs.pop(key, None)
+        original.pop(key, None)
+    _validate_specs(original, current_specs, cache.provenance["inputs"])
+
+    import astropy
+    import scipy
+    import sys
+
+    versions = cache.provenance["versions"]
+    if (
+        sys.version.split()[0] != versions["python"].split()[0]
+        or np.__version__ != versions["numpy"]
+        or astropy.__version__ != versions["astropy"]
+        or scipy.__version__ != versions["scipy"]
+    ):
+        raise ValueError("Temporal cache dependency versions differ.")
+    pop = ss.Completeness.PlanetPopulation
+    catalog = getattr(tl, "StarCatalog", None)
+    catalog_hash = getattr(catalog, "_outspec", {}).get("catalog_sha256")
+    if catalog_hash is None:
+        catalog_hash = file_sha256(current_specs["catalogpath"])
+    if (
+        pop.ppop_sha256 != cache.population_sha256
+        or pop.ppop_total_universes != cache.n_universes
+        or catalog_hash != cache.catalog_sha256
+        or tl.filter_mode.get("LIFE_local_zodi_model")
+        != cache.provenance["local_zodi_model"]
+    ):
+        raise ValueError(
+            "Live population, catalog or zodiacal model differs from cache."
+        )
+    ids = [pop.get_ppop_star_id(name) for name in tl.Name]
+    if len(set(ids)) != len(ids) or not set(ids) <= set(cache.star_ids):
+        raise ValueError(
+            "Live target identity missing or duplicated in temporal cache."
+        )
+    stars = tuple(cache.load(sid, name=str(name)) for sid, name in zip(ids, tl.Name))
+    return stars, cache.config_hash, progress

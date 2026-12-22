@@ -8,10 +8,10 @@ completeness use the LIFE-specific optical and completeness models.
 
 import astropy.units as u
 import numpy as np
-from astropy.constants import c, h, k_B
 from astropy.coordinates import BarycentricMeanEcliptic
 from scipy.integrate import trapezoid
 
+from EXOSIMS.PlanetPhysicalModel.LIFEPlanetPhysicalModel import blackbody_photons_si
 from EXOSIMS.Prototypes.TargetList import TargetList
 from EXOSIMS.util.get_module import get_module
 
@@ -378,18 +378,14 @@ class LIFETargetList(TargetList):
                 "wavelength, temperature, radius, and distance must be finite and positive"
             )
 
-        hc_over_k = (h * c / k_B).to_value(u.m * u.K)
-        speed_of_light = c.to_value(u.m / u.s)
-        exponent = hc_over_k / (temperature_k[:, None] * wavelength_m[None, :])
-        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-            photons = (
-                2.0
-                * np.pi
-                * speed_of_light
-                / wavelength_m[None, :] ** 4
-                / np.expm1(exponent)
-                * (radius_m / distance_m)[:, None] ** 2
-            )
+        photons = blackbody_photons_si(
+            wavelength_m,
+            temperature_k,
+            radius_m,
+            distance_m,
+            divide="ignore",
+            invalid="ignore",
+        )
 
         return photons * (u.photon / (u.s * u.m**3))
 

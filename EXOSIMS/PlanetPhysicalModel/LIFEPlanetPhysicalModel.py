@@ -7,6 +7,35 @@ from astropy.constants import c, h, k_B
 from EXOSIMS.Prototypes.PlanetPhysicalModel import PlanetPhysicalModel
 
 
+def blackbody_photons_si(wavelength_m, temperature_k, radius_m, distance_m, **errors):
+    """Evaluate the Planck photon flux for prevalidated SI arrays.
+
+    Args:
+        wavelength_m (numpy.ndarray): Wavelengths in metres.
+        temperature_k (numpy.ndarray): Temperatures in kelvin.
+        radius_m (numpy.ndarray): Emitter radii in metres.
+        distance_m (numpy.ndarray): Observer distances in metres.
+        **errors (str): Additional NumPy floating-point error policies.
+
+    Returns:
+        numpy.ndarray: Photon flux density in photon / (s m3).
+    """
+    hc_over_k = (h * c / k_B).to_value(u.m * u.K)
+    speed_of_light = c.to_value(u.m / u.s)
+
+    exponent = hc_over_k / (temperature_k[:, None] * wavelength_m[None, :])
+
+    with np.errstate(over="ignore", **errors):
+        return (
+            2.0
+            * np.pi
+            * speed_of_light
+            / wavelength_m[None, :] ** 4
+            / np.expm1(exponent)
+            * (radius_m / distance_m)[:, None] ** 2
+        )
+
+
 class LIFEPlanetPhysicalModel(PlanetPhysicalModel):
     """Planet physical model providing thermal photon spectra.
 
@@ -70,20 +99,9 @@ class LIFEPlanetPhysicalModel(PlanetPhysicalModel):
                 "Temperatures, radii, and distances must " "have matching shapes."
             )
 
-        hc_over_k = (h * c / k_B).to_value(u.m * u.K)
-        speed_of_light = c.to_value(u.m / u.s)
-
-        exponent = hc_over_k / (temperature_k[:, None] * wavelength_m[None, :])
-
-        with np.errstate(over="ignore"):
-            photons = (
-                2.0
-                * np.pi
-                * speed_of_light
-                / wavelength_m[None, :] ** 4
-                / np.expm1(exponent)
-                * (radius_m / distance_m)[:, None] ** 2
-            )
+        photons = blackbody_photons_si(
+            wavelength_m, temperature_k, radius_m, distance_m
+        )
 
         flux = photons * u.photon / (u.s * u.m**3)
 

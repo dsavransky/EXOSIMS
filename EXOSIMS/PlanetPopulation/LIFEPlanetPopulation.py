@@ -14,6 +14,29 @@ import numpy as np
 from EXOSIMS.Prototypes.PlanetPopulation import PlanetPopulation
 
 
+def ppop_sky_positions(radius_au, inclination, node, argument, distance_pc):
+    """Project P-Pop orbital coordinates onto the sky.
+
+    Args:
+        radius_au (numpy.ndarray): Orbital radii in AU.
+        inclination (numpy.ndarray): Inclinations in radians.
+        node (numpy.ndarray): Ascending-node longitudes in radians.
+        argument (numpy.ndarray): Periapsis argument plus anomaly in radians.
+        distance_pc (numpy.ndarray): Host distances in parsecs.
+
+    Returns:
+        astropy.units.Quantity: Sky positions in radians, shape (n_planets, 2).
+    """
+    ci = np.cos(inclination)
+    x = radius_au * (
+        np.cos(node) * np.cos(argument) - np.sin(node) * np.sin(argument) * ci
+    )
+    y = radius_au * (
+        np.sin(node) * np.cos(argument) + np.cos(node) * np.sin(argument) * ci
+    )
+    return (np.column_stack((x / distance_pc, y / distance_pc)) * u.arcsec).to(u.rad)
+
+
 class LIFEPlanetPopulation(PlanetPopulation):
     """Expose fixed-catalog metadata and planetary systems to EXOSIMS.
 
@@ -169,44 +192,36 @@ class LIFEPlanetPopulation(PlanetPopulation):
         count = 0
         seen_universes = set()
 
-        with path.open(encoding="utf-8") as stream:
-            if not stream.readline():
-                raise ValueError("Missing first P-Pop header line.")
-            header = stream.readline().rstrip("\r\n\t").split("\t")
-            missing = columns.difference(header)
-            if missing:
-                raise ValueError(f"Missing P-Pop columns: {sorted(missing)}")
+        for row in LIFEPlanetPopulation._read_ppop_rows(
+            path, required=columns, missing_header="Missing first P-Pop header line."
+        ):
+            universe_id = int(row["Nuniverse"])
+            star_id = int(row["Nstar"])
+            if not 0 <= universe_id < self.ppop_total_universes:
+                raise ValueError("P-Pop universe ID outside configured range.")
+            if not 0 <= star_id < self.ppop_nstars:
+                raise ValueError("P-Pop star index outside configured range.")
+            star_name = self._normalize_star_name(row["name"])
 
-            for row in csv.DictReader(stream, fieldnames=header, delimiter="\t"):
-                if not row or not row["Nuniverse"]:
-                    continue
-                universe_id = int(row["Nuniverse"])
-                star_id = int(row["Nstar"])
-                if not 0 <= universe_id < self.ppop_total_universes:
-                    raise ValueError("P-Pop universe ID outside configured range.")
-                if not 0 <= star_id < self.ppop_nstars:
-                    raise ValueError("P-Pop star index outside configured range.")
-                star_name = self._normalize_star_name(row["name"])
+            if star_id in source_names and source_names[star_id] != star_name:
+                raise ValueError("Inconsistent P-Pop Nstar-to-name mapping.")
 
-                if star_id in source_names and source_names[star_id] != star_name:
-                    raise ValueError("Inconsistent P-Pop Nstar-to-name mapping.")
+            source_names[star_id] = star_name
 
-                source_names[star_id] = star_name
-
-                for column, bounds in observed.items():
-                    value = float(row[column])
-                    if not np.isfinite(value):
-                        raise ValueError(f"Invalid P-Pop {column} value.")
-                    if column in ("ap", "Rp", "Mp") and value <= 0:
-                        raise ValueError(f"Nonphysical P-Pop {column} value.")
-                    if column == "ep" and not 0 <= value < 1:
-                        raise ValueError("Nonphysical P-Pop eccentricity.")
-                    if column == "AgeomVIS" and not 0 <= value <= 1:
-                        raise ValueError("Nonphysical visible geometric albedo.")
-                    bounds[0] = min(bounds[0], value)
-                    bounds[1] = max(bounds[1], value)
-                count += 1
-                seen_universes.add(universe_id)
+            for column, bounds in observed.items():
+                value = float(row[column])
+                if not np.isfinite(value):
+                    raise ValueError(f"Invalid P-Pop {column} value.")
+                if column in ("ap", "Rp", "Mp") and value <= 0:
+                    raise ValueError(f"Nonphysical P-Pop {column} value.")
+                if column == "ep" and not 0 <= value < 1:
+                    raise ValueError("Nonphysical P-Pop eccentricity.")
+                if column == "AgeomVIS" and not 0 <= value <= 1:
+                    raise ValueError("Nonphysical visible geometric albedo.")
+                bounds[0] = min(bounds[0], value)
+                bounds[1] = max(bounds[1], value)
+            count += 1
+            seen_universes.add(universe_id)
 
         if count == 0:
             raise ValueError("Catalog contains no planets; eta cannot be derived.")
@@ -317,12 +332,21 @@ class LIFEPlanetPopulation(PlanetPopulation):
         return self._ppop_star_ids_by_name[normalized]
 
     @staticmethod
-    def _read_ppop_rows(catalog_path):
+    def _read_ppop_rows(
+        catalog_path,
+        *,
+        required=None,
+        missing_header="P-Pop catalog has no first header.",
+    ):
         """Read planetary records from a complete P-Pop catalog.
 
         Args:
             catalog_path (str or pathlib.Path):
                 Original P-Pop text catalog.
+            required (set of str or None):
+                Required columns; None requests the full physical catalog.
+            missing_header (str):
+                Error message for a missing first header line.
 
         Yields:
             dict:
@@ -332,34 +356,35 @@ class LIFEPlanetPopulation(PlanetPopulation):
             ValueError:
                 The catalog header is missing required planetary properties.
         """
-        required = {
-            "Nuniverse",
-            "Nstar",
-            "name",
-            "Rp",
-            "Mp",
-            "Porb",
-            "ap",
-            "ep",
-            "ip",
-            "Omegap",
-            "omegap",
-            "thetap",
-            "rp",
-            "AngSep",
-            "Abond",
-            "AgeomVIS",
-            "AgeomMIR",
-            "Tp",
-            "Ds",
-            "z",
-        }
+        if required is None:
+            required = {
+                "Nuniverse",
+                "Nstar",
+                "name",
+                "Rp",
+                "Mp",
+                "Porb",
+                "ap",
+                "ep",
+                "ip",
+                "Omegap",
+                "omegap",
+                "thetap",
+                "rp",
+                "AngSep",
+                "Abond",
+                "AgeomVIS",
+                "AgeomMIR",
+                "Tp",
+                "Ds",
+                "z",
+            }
 
         path = Path(catalog_path).expanduser()
 
         with path.open(encoding="utf-8") as stream:
             if not stream.readline():
-                raise ValueError("P-Pop catalog has no first header.")
+                raise ValueError(missing_header)
 
             header = stream.readline().rstrip("\r\n\t").split("\t")
             missing = required.difference(header)
@@ -439,20 +464,9 @@ class LIFEPlanetPopulation(PlanetPopulation):
         ):
             raise ValueError("Nonphysical P-Pop planetary properties.")
 
-        argument = omega_peri + true_anomaly
-
-        x_au = orbital_radius * (
-            np.cos(omega_node) * np.cos(argument)
-            - np.sin(omega_node) * np.sin(argument) * np.cos(i)
+        sky_positions = ppop_sky_positions(
+            orbital_radius, i, omega_node, omega_peri + true_anomaly, distance_pc
         )
-        y_au = orbital_radius * (
-            np.sin(omega_node) * np.cos(argument)
-            + np.cos(omega_node) * np.sin(argument) * np.cos(i)
-        )
-
-        # One AU at one pc subtends approximately one arcsecond.
-        sky_arcsec = np.column_stack((x_au / distance_pc, y_au / distance_pc))
-        sky_positions = (sky_arcsec * u.arcsec).to(u.rad)
 
         return {
             "Nstar": nstar,

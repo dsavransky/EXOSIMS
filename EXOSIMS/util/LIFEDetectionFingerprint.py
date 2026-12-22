@@ -13,6 +13,7 @@ import scipy
 import synphot
 
 from EXOSIMS.Observatory.LIFEObservatory import LIFEObservatory
+from EXOSIMS.PlanetPhysicalModel.LIFEPlanetPhysicalModel import LIFEPlanetPhysicalModel
 from EXOSIMS.util.LIFEDetectionCache import LIFEDetectionCache
 
 
@@ -131,6 +132,7 @@ def physical_inputs(comp, tl, sInd, mode):
         type(comp),
         type(pop),
         type(comp.PlanetPhysicalModel),
+        LIFEPlanetPhysicalModel,
         type(tl),
         type(osys),
         type(zodi),

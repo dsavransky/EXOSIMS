@@ -8,9 +8,12 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 
 from EXOSIMS.Prototypes.Completeness import Completeness
-from EXOSIMS.OpticalSystem.LIFEOpticalSystem import LIFEOpticalSystem
 from EXOSIMS.util.LIFEDetectionCache import LIFEDetectionCache
 from EXOSIMS.util.LIFEDetectionFingerprint import physical_inputs
+
+from EXOSIMS.SimulatedUniverse.LIFESimulatedUniverse import (
+    planning_orbital_positions,
+)
 
 
 class LIFECompleteness(Completeness):
@@ -70,6 +73,10 @@ class LIFECompleteness(Completeness):
             if self._life_detection_cache is None
             else str(self._life_detection_cache.directory)
         )
+
+    # ============================================================
+    # Persistent detection cache
+    # ============================================================
 
     def _detection_cache_provenance(self):
         """Record the repository revision without using it as a cache key."""
@@ -141,109 +148,9 @@ class LIFECompleteness(Completeness):
 
         return times, fingerprint
 
-    @staticmethod
-    def detection_times_from_rates(
-        signal_rates,
-        noise_variance_rates,
-        snr_threshold,
-        systematic_rates=None,
-    ):
-        """Calculate planet detection times from LIFE spectral rates.
-
-        Args:
-            signal_rates (astropy.units.Quantity):
-                Signed signal rates in 1/s, shape (n_universes, n_planet_slots,
-                n_channels).
-            noise_variance_rates (astropy.units.Quantity):
-                Noise variance rates in 1/s, same shape as signal_rates.
-            snr_threshold (float):
-                Required detection SNR.
-            systematic_rates (astropy.units.Quantity or None):
-                Optional systematic amplitude rates in 1/s, same shape.
-
-        Returns:
-            astropy.units.Quantity:
-                Detection times, shape (n_universes, n_planet_slots), in seconds;
-                positive infinity denotes unreachable detection.
-
-        Notes:
-            Each row represents one simulated universe for one target.
-            Photon rates must already include the appropriate LIFE
-            transmission, rotation, spectral and background calculations.
-        """
-        if not isinstance(signal_rates, u.Quantity):
-            raise TypeError("signal_rates must be an Astropy Quantity.")
-
-        if (
-            signal_rates.ndim != 3
-            or signal_rates.shape[0] == 0
-            or signal_rates.shape[2] == 0
-        ):
-            raise ValueError(
-                "signal_rates must have shape "
-                "(n_universes, n_planet_slots, n_channels), "
-                "with nonempty universe and channel axes."
-            )
-
-        required_times = LIFEOpticalSystem.calc_life_int_time(
-            signal_rates,
-            noise_variance_rates,
-            snr_threshold=snr_threshold,
-            systematic_rates=systematic_rates,
-        )
-
-        seconds = required_times.to_value(u.s)
-
-        if np.any(np.isinf(seconds)) or np.any(np.isfinite(seconds) & (seconds <= 0)):
-            raise ValueError("Instrument returned invalid detection times.")
-
-        # LIFEOpticalSystem returns NaN when SNR is unreachable.
-        # The Monte Carlo statistics use +inf for such planets.
-        seconds = np.where(np.isnan(seconds), np.inf, seconds)
-
-        return seconds * u.s
-
-    @staticmethod
-    def detection_times_from_survey(
-        survey, observing_inputs, universes, observation_time
-    ):
-        """Collect physical LIFE detection times across simulated universes.
-
-        observing_inputs contains the shared observing configuration for
-        one target star, excluding planet inputs and integration_time.
-
-        Each universe contains planet_sky_positions and
-        planet_spectral_fluxes, plus optional system-level nEZ.
-
-        Returns a Quantity of shape (n_universes, max_planets).
-        Missing or undetectable planets are represented by +inf.
-
-        Args:
-            survey (LIFESurveySimulation):
-                Object providing get_life_detection_metrics.
-            observing_inputs (dict):
-                Shared observing inputs for one star, excluding planet inputs and
-                integration_time.
-            universes (list or tuple):
-                One dictionary per universe with planet positions, spectra and optional
-                nEZ.
-            observation_time (astropy.units.Quantity):
-                Scalar observation duration.
-
-        Returns:
-            astropy.units.Quantity:
-                Detection times in seconds, shape (n_universes, max_planets), padded
-                with positive infinity.
-        """
-        if not callable(getattr(survey, "get_life_detection_metrics", None)):
-            raise TypeError("survey must provide get_life_detection_metrics.")
-
-        return LIFECompleteness.detection_times_from_evaluator(
-            survey.get_life_detection_metrics,
-            observing_inputs,
-            universes,
-            observation_time,
-        )
+    # ============================================================
+    # Population detection times and statistics
+    # ============================================================
 
     @staticmethod
     def detection_times_from_evaluator(
@@ -440,7 +347,9 @@ class LIFECompleteness(Completeness):
 
         return times
 
-    def _calculate_ppop_detection_times(self, TL, sInd, mode):
+    def _calculate_ppop_detection_times(
+        self, TL, sInd, mode, coordinates=None, epoch=None
+    ):
         """Calculate reference detection times for one P-Pop target.
 
         Args:
@@ -451,6 +360,12 @@ class LIFECompleteness(Completeness):
                 Filtered EXOSIMS target-star index.
             mode (dict):
                 EXOSIMS observing-mode configuration.
+            coordinates (tuple or None):
+                Solar-relative longitude and latitude quantities.
+                None retains the fixed reference coordinates.
+            epoch (float or None):
+                Catalog orbital epoch in days.
+                None retains the initial catalog geometry.
 
         Returns:
             astropy.units.Quantity:
@@ -470,8 +385,9 @@ class LIFECompleteness(Completeness):
             Uses the Completeness planning population rather than the
             selected SimulatedUniverse realization. All planets in each
             system are evaluated together to include companion photon noise.
-            Reference geometry is fixed and orbital motion during an
-            observation is not included.
+            Reference geometry is fixed unless coordinates or epoch are
+            supplied. Orbital motion during an individual observation is
+            not included.
         """
         if (
             isinstance(sInd, (bool, np.bool_))
@@ -518,6 +434,10 @@ class LIFECompleteness(Completeness):
         context.pop("position_angle")
         context.pop("nEZ")
 
+        if coordinates is not None:
+            context["local_zodi_longitude"] = coordinates[0]
+            context["local_zodi_latitude"] = coordinates[1]
+
         stellar_spectrum = TL.blackbody_photon_flux_density(
             wavelengths,
             TL.Teff[sInd],
@@ -556,8 +476,12 @@ class LIFECompleteness(Completeness):
                 distances=system["star_distance"],
             )
 
+            positions = system["planet_sky_positions"]
+            if epoch is not None and n_planets:
+                positions = planning_orbital_positions(system, epoch)
+
             universe = {
-                "planet_sky_positions": system["planet_sky_positions"],
+                "planet_sky_positions": positions,
                 "planet_spectral_fluxes": spectra,
             }
 
@@ -585,6 +509,38 @@ class LIFECompleteness(Completeness):
             universes,
             1 * u.s,
         )
+
+    def planning_information_rate(self, TL, sInd, mode, coordinates, epoch=None):
+        """Calculate per-planet squared-SNR rates over aligned planning universes.
+
+        Args:
+            TL (TargetList): Planning target list.
+            sInd (int): Target index.
+            mode (dict): Detection mode.
+            coordinates (tuple): Solar-relative longitude and latitude quantities.
+            epoch (float or None): Catalog orbital epoch in days, or fixed geometry.
+
+        Returns:
+            numpy.ndarray: Squared SNR per day, with zero for missing planets.
+
+        Notes:
+            Reuse the reference population evaluator but supply epoch-specific
+            coordinates. Do not write to the fixed-reference detection cache.
+        """
+
+        times = self._calculate_ppop_detection_times(
+            TL, sInd, mode, coordinates=coordinates, epoch=epoch
+        ).to_value(u.day)
+        return np.divide(
+            float(mode["SNR"]) ** 2,
+            times,
+            out=np.zeros_like(times),
+            where=np.isfinite(times) & (times > 0),
+        )
+
+    # ============================================================
+    # Continuous completeness
+    # ============================================================
 
     def configure_continuous_completeness(self, max_time=None, n_bins=400):
         """Opt in to fixed-reference PCHIP completeness for an explicit horizon.
@@ -818,6 +774,10 @@ class LIFECompleteness(Completeness):
             result["d_probability_at_least_one_dt"] = probability_derivative / u.s
         return result
 
+    # ============================================================
+    # Standard EXOSIMS completeness interfaces
+    # ============================================================
+
     def target_completeness(self, TL):
         """Calculate nominal single-visit LIFE completeness.
 
@@ -995,3 +955,216 @@ class LIFECompleteness(Completeness):
             intTimes, TL, sInds, mode, continuous=True
         )
         return statistics["d_probability_at_least_one_dt"]
+
+
+# ============================================================
+# Batched temporal planning
+# ============================================================
+
+
+class BatchedPlanningStar:
+    """Evaluate one star's independent planning planets in bounded batches.
+
+    Args:
+        comp (LIFECompleteness): Planning population and physical model.
+        TL (TargetList): Target catalog.
+        star (int): Target index.
+        mode (dict): Detection mode.
+
+    Attributes:
+        shape (tuple): Universe-by-planet matrix dimensions.
+        _mode (dict): Detection observing mode.
+        _os (LIFEOpticalSystem): Optical model.
+        _groups (list): Universe rows and flat planet indices by multiplicity.
+        _system (dict): Concatenated planetary orbital and physical inputs.
+        _dust (numpy.ndarray): System-level exozodi abundances by universe.
+        _positions (astropy.units.Quantity): Collector positions at each rotation.
+        _wavelengths (astropy.units.Quantity): Spectral-bin centers.
+        _rotation_fractions (numpy.ndarray): Exposure fraction per rotation.
+        _background (numpy.ndarray): Stellar and detector variance rates in 1/s.
+        _incident (numpy.ndarray): Planet incident photon rates in 1/s.
+        _zodi_inputs (dict): Epoch-independent zodiacal-model inputs.
+        _absolute_coordinates (tuple or None): Absolute ecliptic coordinates for JWST.
+
+        Empty populations initialize only the mode, optical system, shape and groups.
+
+    Notes:
+        The native photon-noise model is unchanged. Thermal spectra, stellar
+        leakage and detector rates are independent of epoch. The Kennedy
+        exozodiacal brightness is linear in the system-level dust abundance.
+        Planet shot noise includes companions in the same universe only.
+        This object is local to one planning invocation, never a disk cache.
+    """
+
+    def __init__(self, comp, TL, star, mode):
+        self._mode = mode
+        self._os = os = TL.OpticalSystem
+        pop = comp.PlanetPopulation
+        systems = pop.get_ppop_systems(pop.get_ppop_star_id(TL.Name[star]))
+        counts = np.array([len(s["Rp"]) for s in systems], dtype=int)
+        self.shape = (len(systems), int(counts.max(initial=0)))
+        self._groups = []
+        if not counts.any():
+            return
+
+        nonempty = [s for s in systems if len(s["Rp"])]
+        dust = []
+        for system in nonempty:
+            if not np.allclose(
+                system["star_distance"].to_value(u.pc),
+                TL.dist[star].to_value(u.pc),
+                rtol=1e-4,
+                atol=1e-4,
+            ):
+                raise ValueError("P-Pop and TargetList stellar distances disagree.")
+            values = np.asarray(system["nEZ"], dtype=float)
+            if (
+                not values.size
+                or np.any(~np.isfinite(values))
+                or np.any(values < 0)
+                or not np.all(values == values[0])
+            ):
+                raise ValueError("P-Pop requires one unambiguous system-level nEZ.")
+            dust.append(values[0])
+
+        self._system = {}
+        for key in (
+            "e",
+            "nu",
+            "Porb",
+            "a",
+            "w",
+            "O",
+            "I",
+            "star_distance",
+            "planet_sky_positions",
+            "Tp",
+            "Rp",
+        ):
+            first = nonempty[0][key]
+            if isinstance(first, u.Quantity):
+                self._system[key] = (
+                    np.concatenate([s[key].to_value(first.unit) for s in nonempty])
+                    * first.unit
+                )
+            else:
+                self._system[key] = np.concatenate([s[key] for s in nonempty])
+        self._dust = np.zeros(len(systems))
+        self._dust[counts > 0] = dust
+        offsets = np.r_[0, np.cumsum(counts)]
+        for count in np.unique(counts[counts > 0]):
+            rows = np.flatnonzero(counts == count)
+            indices = offsets[rows, None] + np.arange(count)
+            self._groups.append((rows, indices))
+
+        wl, widths = os.get_spectral_bins_from_mode(mode)
+        context = TL.life_reference_context(TL, star, None, None, mode, None)
+        positions = context["collector_positions"]
+        self._positions, self._wavelengths = positions, wl
+        self._rotation_fractions = os.validate_rotation_fractions(
+            len(positions), context["rotation_fractions"]
+        )
+        spectrum = TL.blackbody_photon_flux_density(
+            wl, TL.Teff[star], TL.radius[star], TL.dist[star]
+        )[0]
+        sl, sr = os.get_stellar_leakage_rates(
+            positions, wl, widths, TL.diameter[star] / 2, spectrum, mode
+        )
+        dark, read = os.get_detector_noise_rates(
+            wl, context["detector_pixels_per_output"], mode
+        )
+        self._background = (sl + sr + 2 * (dark + read)).to_value(1 / u.s)
+        flux = comp.PlanetPhysicalModel.get_thermal_spectrum(
+            wavelengths=wl,
+            temperatures=self._system["Tp"],
+            radii=self._system["Rp"],
+            distances=self._system["star_distance"],
+        )
+        self._incident = os.get_incident_photon_rates(wl, widths, flux, mode).to_value(
+            1 / u.s
+        )
+        if not np.all(np.isfinite(self._incident) & (self._incident >= 0)):
+            raise ValueError("Invalid planning planet photon rates.")
+        self._zodi_inputs = dict(
+            zodiacal_light=TL.ZodiacalLight,
+            collector_positions=positions,
+            wavelengths=wl,
+            bin_widths=widths,
+            sky_positions=context["sky_positions"],
+            pixel_solid_angles=context["pixel_solid_angles"],
+            star_distance=TL.dist[star],
+            star_luminosity=TL.L[star],
+            nEZ=1.0,
+            mode=mode,
+        )
+        self._absolute_coordinates = None
+        if mode.get("LIFE_local_zodi_model", "mennesson") == "jwst":
+            self._absolute_coordinates = os.get_jwst_zodi_coordinates(TL, star)
+
+    def rate(self, coordinates, epoch):
+        """Return aligned instantaneous squared SNR per day.
+
+        Args:
+            coordinates (tuple): Solar-relative longitude and latitude quantities.
+            epoch (float or None): Catalog orbital epoch in days; None fixes geometry.
+
+        Returns:
+            numpy.ndarray: Rates including zero-filled missing planet slots.
+        """
+        result = np.zeros(self.shape)
+        if not self._groups:
+            return result
+        longitude, latitude = coordinates
+        absolute_longitude = None
+        if self._absolute_coordinates is not None:
+            absolute_longitude, latitude = self._absolute_coordinates
+        zodi = self._os.get_life_zodiacal_rates(
+            **self._zodi_inputs,
+            local_zodi_longitude=longitude,
+            local_zodi_latitude=latitude,
+            absolute_longitude=absolute_longitude,
+        )
+        local = (zodi["local_left"] + zodi["local_right"]).to_value(1 / u.s)
+        exo = (zodi["exozodi_left"] + zodi["exozodi_right"]).to_value(1 / u.s)
+        sky = self._system["planet_sky_positions"]
+        if epoch is not None:
+            sky = planning_orbital_positions(self._system, epoch)
+
+        for rows, indices in self._groups:
+            count = indices.shape[1]
+            # Bound the intermediate transmission arrays by channel count.
+            batch = max(
+                1, 262144 // (len(self._positions) * len(self._wavelengths) * count)
+            )
+            for offset in range(0, len(rows), batch):
+                ids = rows[offset : offset + batch]
+                planets = indices[offset : offset + batch].ravel()
+                left, right, _ = self._os.get_transmission(
+                    self._positions,
+                    self._wavelengths,
+                    sky[planets],
+                    fov_taper=self._mode.get("LIFE_fov_taper", "none"),
+                )
+                shape = (len(self._positions), len(ids), count, -1)
+                pl = (left.value * self._incident[planets]).reshape(shape)
+                pr = (right.value * self._incident[planets]).reshape(shape)
+                variance = (
+                    (pl + pr).sum(axis=2)
+                    + (self._background + local)[:, None, :]
+                    + exo[:, None, :] * self._dust[ids][None, :, None]
+                )
+                squared = (pl - pr) ** 2
+                if np.any(~np.isfinite(variance) | (variance < 0)) or np.any(
+                    ~np.isfinite(squared)
+                ):
+                    raise ValueError("Invalid planning signal or noise.")
+                # SNR squared = time * sum_r,lambda(f_r * signal^2 / variance).
+                self._os.calc_life_channel_snr_squared(
+                    squared,
+                    variance[:, :, None, :],
+                    out=squared,
+                )
+                result[ids, :count] = (
+                    squared * self._rotation_fractions[:, None, None, None]
+                ).sum(axis=(0, 3)) * 86400.0
+        return result

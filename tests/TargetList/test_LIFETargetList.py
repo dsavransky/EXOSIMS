@@ -57,6 +57,30 @@ class TestLIFETargetList(unittest.TestCase):
             "bandpass": lambda wavelength: np.ones(wavelength.size),
         }
 
+    def test_shared_blackbody_validation_contracts(self):
+        """Preserve the distinct stellar and planetary spectral interfaces."""
+        stellar = LIFETargetList.blackbody_photon_flux_density
+        planetary = LIFEPlanetPhysicalModel.get_thermal_spectrum
+        wavelengths = np.array([4.0, 10.0]) * u.um
+        args = (288 * u.K, 1 * u.earthRad, 10 * u.pc)
+
+        star_flux = stellar(wavelengths, *args)
+        planet_flux = planetary(wavelengths, *args)
+        self.assertEqual(star_flux.unit, u.photon / (u.s * u.m**3))
+        self.assertEqual(planet_flux.unit, u.photon / (u.s * u.m**2 * u.um))
+        np.testing.assert_array_equal(
+            star_flux.to_value(planet_flux.unit), planet_flux.value
+        )
+
+        empty = np.array([]) * u.um
+        self.assertEqual(stellar(empty, *args).shape, (1, 0))
+        with self.assertRaisesRegex(ValueError, "At least one wavelength"):
+            planetary(empty, *args)
+
+        empty_population = (np.array([]) * u.K, np.array([]) * u.m, np.array([]) * u.pc)
+        self.assertEqual(stellar(wavelengths, *empty_population).shape, (0, 2))
+        self.assertEqual(planetary(wavelengths, *empty_population).shape, (0, 2))
+
     def test_target_dependent_baseline(self):
         tl = self.make_list()
         self.assertIsNone(tl.life_nulling_baseline_for_target(0))

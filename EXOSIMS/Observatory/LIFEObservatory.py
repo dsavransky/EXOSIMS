@@ -125,6 +125,50 @@ class LIFEObservatory(ObservatoryL2Halo):
             raise ValueError(f"{name} minimum cannot exceed its maximum.")
         return minimum, maximum
 
+    @classmethod
+    def _validate_baselines(
+        cls,
+        nulling_baseline,
+        baseline_ratio,
+        nulling_baseline_range,
+        imaging_baseline_range,
+        *,
+        default=False,
+    ):
+        """Validate the shared array configuration and its inclusive bounds.
+
+        Args:
+            nulling_baseline (float or astropy.units.Quantity): Short baseline.
+            baseline_ratio (float): Imaging-to-nulling ratio.
+            nulling_baseline_range (tuple or None): Allowed short baselines.
+            imaging_baseline_range (tuple or None): Allowed imaging baselines.
+            default (bool): Use constructor-specific error messages.
+
+        Returns:
+            tuple: Nulling length, ratio, imaging length, and validated ranges.
+        """
+        baseline = cls._positive_length(nulling_baseline, "nulling_baseline")
+        ratio = cls._positive_ratio(baseline_ratio)
+        imaging_baseline = baseline * ratio
+        nulling_range = cls._length_range(
+            nulling_baseline_range, "nulling_baseline_range"
+        )
+        imaging_range = cls._length_range(
+            imaging_baseline_range, "imaging_baseline_range"
+        )
+        for name, length, bounds in (
+            ("nulling", baseline, nulling_range),
+            ("imaging", imaging_baseline, imaging_range),
+        ):
+            if bounds is not None and not bounds[0] <= length <= bounds[1]:
+                label = (
+                    f"Default {name}_baseline"
+                    if default
+                    else f"Requested {name} baseline"
+                )
+                raise ValueError(f"{label} is outside its allowed range.")
+        return baseline, ratio, imaging_baseline, nulling_range, imaging_range
+
     def __init__(
         self,
         nulling_baseline: float | u.Quantity = 14.5,
@@ -155,24 +199,15 @@ class LIFEObservatory(ObservatoryL2Halo):
                 Parent ObservatoryL2Halo configuration; settling time defaults to zero
                 pending calibration.
         """
-        baseline = self._positive_length(nulling_baseline, "nulling_baseline")
-        ratio = self._positive_ratio(baseline_ratio)
-        imaging_baseline = ratio * baseline
-        nulling_range = self._length_range(
-            nulling_baseline_range, "nulling_baseline_range"
+        baseline, ratio, imaging_baseline, nulling_range, imaging_range = (
+            self._validate_baselines(
+                nulling_baseline,
+                baseline_ratio,
+                nulling_baseline_range,
+                imaging_baseline_range,
+                default=True,
+            )
         )
-        imaging_range = self._length_range(
-            imaging_baseline_range, "imaging_baseline_range"
-        )
-
-        if nulling_range is not None and not (
-            nulling_range[0] <= baseline <= nulling_range[1]
-        ):
-            raise ValueError("Default nulling_baseline is outside its allowed range.")
-        if imaging_range is not None and not (
-            imaging_range[0] <= imaging_baseline <= imaging_range[1]
-        ):
-            raise ValueError("Default imaging_baseline is outside its allowed range.")
 
         specs.setdefault("settlingTime", 0.0)
         super().__init__(**specs)
@@ -296,25 +331,12 @@ class LIFEObservatory(ObservatoryL2Halo):
         if angles.ndim != 1 or angles.size == 0 or not np.all(np.isfinite(angles)):
             raise ValueError("rotation_angles must be a nonempty, finite 1D array.")
 
-        baseline = cls._positive_length(nulling_baseline, "nulling_baseline")
-        ratio = cls._positive_ratio(baseline_ratio)
-        imaging_baseline = baseline * ratio
-
-        nulling_range = cls._length_range(
-            nulling_baseline_range, "nulling_baseline_range"
+        baseline, _, imaging_baseline, _, _ = cls._validate_baselines(
+            nulling_baseline,
+            baseline_ratio,
+            nulling_baseline_range,
+            imaging_baseline_range,
         )
-        imaging_range = cls._length_range(
-            imaging_baseline_range, "imaging_baseline_range"
-        )
-
-        if nulling_range is not None and not (
-            nulling_range[0] <= baseline <= nulling_range[1]
-        ):
-            raise ValueError("Requested nulling baseline is outside its allowed range.")
-        if imaging_range is not None and not (
-            imaging_range[0] <= imaging_baseline <= imaging_range[1]
-        ):
-            raise ValueError("Requested imaging baseline is outside its allowed range.")
 
         half_null = baseline.to_value(u.m) / 2.0
         half_imaging = imaging_baseline.to_value(u.m) / 2.0

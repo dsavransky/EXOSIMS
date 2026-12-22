@@ -6,10 +6,25 @@ from pathlib import Path
 import astropy.units as u
 from astropy.constants import G
 from keplertools.keplerSTM import planSys
+from EXOSIMS.util.eccanom import eccanom
 import numpy as np
 
-from EXOSIMS.PlanetPopulation.LIFEPlanetPopulation import LIFEPlanetPopulation
+from EXOSIMS.PlanetPopulation.LIFEPlanetPopulation import (
+    LIFEPlanetPopulation,
+    ppop_sky_positions,
+)
 from EXOSIMS.Prototypes.SimulatedUniverse import SimulatedUniverse
+
+_LIFE_ARCHIVE_FIELDS = (
+    "Abond",
+    "AgeomMIR",
+    "Tp",
+    "ppop_nu",
+    "ppop_r_orbit",
+    "ppop_ang_sep",
+    "ppop_nstar",
+    "ppop_star_name",
+)
 
 
 class LIFESimulatedUniverse(SimulatedUniverse):
@@ -379,16 +394,7 @@ class LIFESimulatedUniverse(SimulatedUniverse):
         """
         systems = super().dump_systems()
 
-        for name in (
-            "Abond",
-            "AgeomMIR",
-            "Tp",
-            "ppop_nu",
-            "ppop_r_orbit",
-            "ppop_ang_sep",
-            "ppop_nstar",
-            "ppop_star_name",
-        ):
+        for name in _LIFE_ARCHIVE_FIELDS:
             systems[name] = getattr(self, name)
 
         systems.update(
@@ -442,20 +448,9 @@ class LIFESimulatedUniverse(SimulatedUniverse):
             "AgeomMIR",
         )
 
-        life_fields = (
-            "Abond",
-            "AgeomMIR",
-            "Tp",
-            "ppop_nu",
-            "ppop_r_orbit",
-            "ppop_ang_sep",
-            "ppop_nstar",
-            "ppop_star_name",
-        )
-
         required = set(quantity_fields).union(
             numeric_fields,
-            life_fields,
+            _LIFE_ARCHIVE_FIELDS,
             (
                 "mu",
                 "plan2star",
@@ -602,7 +597,7 @@ class LIFESimulatedUniverse(SimulatedUniverse):
         restored.sInds = np.unique(mapping)
         restored.phiIndex = np.array([], dtype=int)
 
-        for name in life_fields:
+        for name in _LIFE_ARCHIVE_FIELDS:
             setattr(restored, name, snapshot[name])
 
         super(LIFESimulatedUniverse, restored).load_systems(snapshot)
@@ -820,3 +815,41 @@ class LIFESimulatedUniverse(SimulatedUniverse):
         self.v[pinds] = evolved[:, 3:] * self.AU_div_day
 
         self._update_life_geometry(pinds)
+
+
+def planning_orbital_positions(system, epoch):
+    """Propagate independent P-Pop catalog orbits to a planning epoch.
+
+    Args:
+        system (dict): One catalog planetary system in stable row order.
+        epoch (float): Days since the initial catalog snapshot.
+
+    Returns:
+        astropy.units.Quantity: Projected planet positions in radians.
+
+    Notes:
+        Uses the catalog Keplerian periods, not the realized mission planets.
+        The initial rounded radius is retained at epoch zero.
+    """
+    if epoch == 0:
+        return system["planet_sky_positions"]
+    e = system["e"]
+    nu = system["nu"].to_value(u.rad)
+    E0 = 2 * np.arctan2(
+        np.sqrt(1 - e) * np.sin(nu / 2),
+        np.sqrt(1 + e) * np.cos(nu / 2),
+    )
+    M = E0 - e * np.sin(E0) + 2 * np.pi * epoch / system["Porb"].to_value(u.day)
+    E = eccanom(np.mod(M, 2 * np.pi), e)
+    nu = 2 * np.arctan2(
+        np.sqrt(1 + e) * np.sin(E / 2),
+        np.sqrt(1 - e) * np.cos(E / 2),
+    )
+    r = system["a"].to_value(u.AU) * (1 - e * np.cos(E))
+    return ppop_sky_positions(
+        r,
+        system["I"].to_value(u.rad),
+        system["O"].to_value(u.rad),
+        system["w"].to_value(u.rad) + nu,
+        system["star_distance"].to_value(u.pc),
+    )

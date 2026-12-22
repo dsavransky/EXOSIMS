@@ -17,7 +17,6 @@ import numpy as np
 
 from EXOSIMS.util.LIFEScheduling import (
     allocate_ayo,
-    allocate_greedy,
     allocate_windowed_greedy,
     windows_from_keepout,
     exact_joint_probability,
@@ -194,86 +193,6 @@ class TestLIFEScheduling(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             mission_reward([1, 0], "P", [True])
-
-
-class TestLIFEGreedy(unittest.TestCase):
-
-    def test_distinct_E_and_P_allocations(self):
-        matrices = [
-            np.array([[1], [1], [np.inf], [np.inf]]),
-            np.array([[1], [1], [np.inf], [np.inf]]),
-            np.array([[np.inf], [np.inf], [1], [1]]),
-        ]
-
-        e = allocate_greedy(matrices, 2.0, "E")
-        p = allocate_greedy(matrices, 2.0, "P")
-
-        np.testing.assert_array_equal(e, [1, 1, 0])
-        np.testing.assert_array_equal(p, [1, 0, 1])
-
-    def test_incremental_exposure_and_E_fallback(self):
-        matrices = [
-            np.array([[1, 2], [np.inf, np.inf]]),
-            np.array([[np.inf], [1]]),
-        ]
-
-        allocation = allocate_greedy(matrices, 3.0, "P")
-
-        np.testing.assert_array_equal(allocation, [2, 1])
-
-    def test_overhead_charged_only_once(self):
-        matrices = [
-            np.array([[1, 2], [np.inf, np.inf]]),
-            np.array([[np.inf], [1]]),
-        ]
-
-        allocation = allocate_greedy(
-            matrices,
-            5.5,
-            "P",
-            overhead=0.5,
-            multiplier=1.5,
-        )
-
-        np.testing.assert_array_equal(allocation, [2, 1])
-
-    def test_original_star_ID_tie_breaking(self):
-        matrices = [
-            np.array([[1]]),
-            np.array([[1]]),
-        ]
-
-        allocation = allocate_greedy(
-            matrices,
-            1.0,
-            "E",
-            star_ids=[20, 10],
-        )
-
-        np.testing.assert_array_equal(allocation, [0, 1])
-
-    def test_cutoff_and_empty_populations(self):
-        matrices = [
-            np.array([[1, 2]]),
-            np.empty((1, 0)),
-        ]
-
-        allocation = allocate_greedy(matrices, 10.0, "E", cutoff=1.5)
-
-        np.testing.assert_array_equal(allocation, [1, 0])
-
-        allocation = allocate_greedy(matrices, 0.0, "E")
-        np.testing.assert_array_equal(allocation, [0, 0])
-
-    def test_invalid_population(self):
-        with self.assertRaises(ValueError):
-            allocate_greedy(
-                [np.ones((2, 1)), np.ones((3, 1))],
-                10.0,
-            )
-
-        with self.assertRaises(ValueError):
-            allocate_greedy([np.array([[0]])], 10.0)
 
 
 class TestLIFEJointProbability(unittest.TestCase):
@@ -745,18 +664,127 @@ class TestLIFEWindowedScheduling(unittest.TestCase):
         assert [x.star for x in v] == [1, 0]
         check_witness(a, v, windows, 10)
 
-    def test_original_ahgs_parity_with_unrestricted_visibility(self):
+    def test_mgg_parity_with_unrestricted_visibility(self):
+        """Compare MGG-W with original MGG at fe43c460."""
+        references = {
+            "E": [
+                [0, 1, 0, 0, 7, 0],
+                [0, 0, 2, 0, 6, 0],
+                [0, 7, 1, 0, 0, 0],
+                [0, 1, 0, 0, 2, 5],
+                [0, 1, 4, 3, 0, 0],
+                [0, 3, 0, 0, 3, 2],
+                [0, 0, 7, 0, 0, 1],
+                [5, 0, 0, 0, 0, 3],
+                [0, 3, 4, 0, 0, 1],
+                [5, 1, 2, 0, 0, 0],
+                [0, 0, 5, 0, 3, 0],
+                [1, 2, 0, 0, 5, 0],
+                [4, 0, 0, 0, 1, 3],
+                [4, 0, 0, 0, 2, 2],
+                [0, 0, 0, 5, 3, 0],
+                [6, 1, 1, 0, 0, 0],
+                [0, 0, 7, 0, 1, 0],
+                [0, 3, 0, 0, 0, 5],
+                [4, 0, 0, 4, 0, 0],
+                [0, 0, 6, 0, 2, 0],
+                [0, 2, 0, 6, 0, 0],
+                [4, 0, 0, 4, 0, 0],
+                [4, 0, 3, 1, 0, 0],
+                [0, 2, 0, 5, 1, 0],
+                [1, 0, 7, 0, 0, 0],
+                [1, 0, 0, 0, 0, 7],
+                [0, 2, 3, 0, 3, 0],
+                [0, 3, 2, 3, 0, 0],
+                [2, 0, 0, 0, 6, 0],
+                [0, 0, 3, 4, 1, 0],
+                [2, 2, 0, 0, 0, 4],
+                [1, 6, 0, 0, 0, 1],
+                [1, 1, 0, 4, 1, 0],
+                [0, 0, 0, 4, 0, 4],
+                [7, 0, 0, 0, 0, 1],
+                [0, 0, 3, 0, 0, 5],
+                [0, 1, 3, 0, 4, 0],
+                [1, 0, 2, 5, 0, 0],
+                [0, 5, 0, 0, 0, 3],
+                [0, 0, 4, 0, 0, 4],
+                [6, 2, 0, 0, 0, 0],
+                [1, 4, 1, 0, 0, 1],
+                [0, 2, 4, 2, 0, 0],
+                [5, 0, 0, 0, 3, 0],
+                [0, 4, 4, 0, 0, 0],
+                [1, 6, 0, 1, 0, 0],
+                [0, 0, 2, 3, 3, 0],
+                [4, 0, 4, 0, 0, 0],
+                [0, 3, 2, 3, 0, 0],
+                [0, 2, 5, 1, 0, 0],
+            ],
+            "P": [
+                [2, 3, 0, 0, 0, 3],
+                [1, 1, 0, 6, 0, 0],
+                [1, 0, 4, 0, 0, 3],
+                [1, 0, 4, 3, 0, 0],
+                [0, 2, 3, 0, 3, 0],
+                [2, 1, 3, 0, 0, 1],
+                [0, 3, 0, 2, 0, 3],
+                [0, 0, 3, 2, 0, 3],
+                [3, 3, 0, 2, 0, 0],
+                [0, 0, 0, 4, 0, 4],
+                [2, 0, 0, 6, 0, 0],
+                [0, 0, 0, 0, 0, 8],
+                [0, 1, 0, 0, 7, 0],
+                [4, 0, 0, 0, 0, 4],
+                [3, 0, 2, 0, 3, 0],
+                [1, 3, 0, 0, 4, 0],
+                [3, 4, 1, 0, 0, 0],
+                [0, 4, 3, 0, 1, 0],
+                [0, 5, 0, 0, 3, 0],
+                [0, 0, 0, 3, 5, 0],
+                [0, 4, 3, 0, 0, 1],
+                [0, 0, 0, 0, 8, 0],
+                [0, 6, 2, 0, 0, 0],
+                [1, 0, 0, 2, 0, 5],
+                [5, 0, 0, 0, 3, 0],
+                [0, 3, 2, 3, 0, 0],
+                [0, 8, 0, 0, 0, 0],
+                [2, 0, 0, 1, 2, 2],
+                [0, 2, 5, 0, 0, 1],
+                [0, 0, 6, 0, 0, 2],
+                [0, 0, 0, 0, 3, 5],
+                [1, 0, 0, 0, 7, 0],
+                [2, 3, 0, 0, 0, 3],
+                [2, 2, 0, 0, 0, 4],
+                [1, 4, 0, 0, 3, 0],
+                [1, 0, 0, 1, 6, 0],
+                [0, 0, 3, 5, 0, 0],
+                [0, 0, 4, 0, 4, 0],
+                [0, 5, 2, 0, 1, 0],
+                [0, 3, 0, 0, 5, 0],
+                [2, 3, 3, 0, 0, 0],
+                [3, 0, 0, 2, 0, 3],
+                [1, 7, 0, 0, 0, 0],
+                [0, 2, 0, 2, 0, 4],
+                [0, 2, 5, 1, 0, 0],
+                [4, 0, 0, 0, 0, 4],
+                [1, 2, 5, 0, 0, 0],
+                [2, 3, 0, 3, 0, 0],
+                [0, 0, 0, 3, 0, 5],
+                [0, 0, 0, 4, 2, 2],
+            ],
+        }
         rng = np.random.default_rng(31)
-        for objective in ["E", "P"]:
-            for _ in range(50):
+        for objective in ("E", "P"):
+            for expected in references[objective]:
                 matrices = rng.integers(1, 9, (6, 8, 3)).astype(float)
                 budget = 15
                 windows = [[(0, budget)]] * len(matrices)
-                expected = allocate_greedy(
-                    matrices, budget, objective, overhead=1, multiplier=1.5
-                )
                 a, v = allocate_windowed_greedy(
-                    matrices, windows, budget, objective, overhead=1, multiplier=1.5
+                    matrices,
+                    windows,
+                    budget,
+                    objective,
+                    overhead=1,
+                    multiplier=1.5,
                 )
                 np.testing.assert_array_equal(a, expected)
                 check_witness(a, v, windows, budget, 1, 1.5)
@@ -862,7 +890,6 @@ class TestLIFEWindowedScheduling(unittest.TestCase):
     def test_ordered_window_caps_saturated_boundary_roundoff(self):
         from EXOSIMS.util.LIFEScheduling import (
             ordered_window_caps,
-            pack_window_order,
         )
 
         overhead = 0.3
@@ -992,8 +1019,8 @@ class TestLIFEBILPTimeout(unittest.TestCase):
         ):
             setattr(Proxy, name, getattr(real, name))
         self.enterContext(patch.object(scheduling.pywraplp, "Solver", Proxy))
-        t = sim.initialize_life_bilp(
-            2.2 * u.day, mode, objective="P", thresholds=thresholds
+        t = scheduling.initialize_life_bilp(
+            sim, 2.2 * u.day, mode, objective="P", thresholds=thresholds
         )
         assert scheduling.exact_joint_probability(t.to_value(u.day), thresholds) == 1.0
         row = sim._life_bilp_diagnostics[-1]
@@ -1003,8 +1030,8 @@ class TestLIFEBILPTimeout(unittest.TestCase):
 
     def test_life_bilp_initialization_stops_at_exact_probability_upper_bound(self):
         sim, mode, thresholds = _make_slsqp_test_sim()
-        t = sim.initialize_life_slsqp(
-            2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
+        t = scheduling.initialize_life_slsqp(
+            sim, 2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
         )
         assert scheduling.exact_joint_probability(t.to_value(u.day), thresholds) == 1.0
         info = sim._life_slsqp_initialization
@@ -1017,8 +1044,8 @@ class TestLIFEBILPTimeout(unittest.TestCase):
         sim, mode, thresholds = _make_slsqp_test_sim()
         sim._life_bilp_deadline = scheduling.perf_counter() - 1.0
         with self.assertRaises(scheduling._LIFEBILPDeadline):
-            sim.initialize_life_bilp(
-                2.2 * u.day, mode, objective="P", thresholds=thresholds
+            scheduling.initialize_life_bilp(
+                sim, 2.2 * u.day, mode, objective="P", thresholds=thresholds
             )
 
     def test_life_initialization_retains_fixed_seed_when_search_deadline_reached(self):
@@ -1031,8 +1058,8 @@ class TestLIFEBILPTimeout(unittest.TestCase):
         self.enterContext(
             patch.object(scheduling, "life_fixed_epsilon_times", deadline)
         )
-        t = sim.initialize_life_slsqp(
-            2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
+        t = scheduling.initialize_life_slsqp(
+            sim, 2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
         )
         assert scheduling.exact_joint_probability(t.to_value(u.day), thresholds) == 0.5
         assert sim._life_slsqp_initialization["termination"] == "time_budget"
@@ -1040,7 +1067,8 @@ class TestLIFEBILPTimeout(unittest.TestCase):
 
     def test_life_p_fixed_epsilon_solver_has_individual_time_limit(self):
         sim, mode, thresholds = _make_slsqp_test_sim()
-        sim.initialize_life_bilp(
+        scheduling.initialize_life_bilp(
+            sim,
             2.2 * u.day,
             mode,
             objective="P",
@@ -1048,8 +1076,8 @@ class TestLIFEBILPTimeout(unittest.TestCase):
             reference_times=np.ones(2) * u.day,
         )
         assert sim._life_bilp_diagnostics[-1]["time_limit_seconds"] == 15.0
-        sim.initialize_life_bilp(
-            2.2 * u.day, mode, objective="P", thresholds=thresholds
+        scheduling.initialize_life_bilp(
+            sim, 2.2 * u.day, mode, objective="P", thresholds=thresholds
         )
         assert sim._life_bilp_diagnostics[-1]["time_limit_seconds"] == 300.0
 
@@ -1064,8 +1092,8 @@ class TestLIFEBILPTimeout(unittest.TestCase):
             return real(curves, epsilon)
 
         self.enterContext(patch.object(scheduling, "life_fixed_epsilon_times", capture))
-        t = sim.initialize_life_slsqp(
-            2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
+        t = scheduling.initialize_life_slsqp(
+            sim, 2.2 * u.day, mode, n_bins=100, objective="P", thresholds=thresholds
         )
         info = sim._life_slsqp_initialization
         assert trials and 0.0 < trials[0] < info["epsilon_max_per_day"]
@@ -1127,9 +1155,11 @@ class TestLIFESLSQPInitialization(unittest.TestCase):
             kw = dict(
                 objective=objective, thresholds=thresholds if objective == "P" else None
             )
-            fixed = sim.initialize_life_bilp(budget, mode, **kw)
+            fixed = scheduling.initialize_life_bilp(sim, budget, mode, **kw)
             assert not np.any(fixed.value)
-            chosen = sim.initialize_life_slsqp(budget, mode, n_bins=100, **kw)
+            chosen = scheduling.initialize_life_slsqp(
+                sim, budget, mode, n_bins=100, **kw
+            )
             t = chosen.to_value(u.day)
             assert t.sum() + 0.1 * np.count_nonzero(t) <= 2.1 + 1e-10
             assert sim._life_slsqp_initialization["selected_seed"] == "fixed_epsilon"
@@ -1140,50 +1170,36 @@ class TestLIFESLSQPInitialization(unittest.TestCase):
 
 class TestLIFESLSQPContinuous(unittest.TestCase):
 
-    def test_slsqp_all_targets_active_overhead_and_upstream_defaults(self):
-        sim = LIFESurveySimulation.__new__(LIFESurveySimulation)
-        mode = {"timeMultiplier": 2.0, "syst": {"ohTime": 0.125 * u.day}}
-        sim.TargetList = SimpleNamespace(nStars=3, filter_mode=mode)
-        sim.OpticalSystem = SimpleNamespace(intCutoff=10 * u.day)
-        sim.Observatory = SimpleNamespace(settlingTime=0.125 * u.day)
-        sim.initialize_life_slsqp = Mock(return_value=np.array([1.0, 1.0, 0.0]) * u.day)
-        sim.Completeness = Mock()
-        sim.Completeness._continuous_completeness_config = None
-        weights = np.array([1.0, 2.0, 10.0])
+    def test_windowed_slsqp_fixed_targets_and_constraints(self):
+        """Check chronological constraints and upstream solver defaults."""
+        from scipy.interpolate import PchipInterpolator
 
-        def statistics(times, TL, indices, mode, *, continuous):
-            days = times.to_value(u.day)
-            return {
-                "expected_detections": weights[indices] * (1 - np.exp(-days)),
-                "d_expected_detections_dt": weights[indices] * np.exp(-days) / u.day,
-            }
-
-        sim.Completeness.get_ppop_detection_statistics.side_effect = statistics
+        initial = np.array([1.0, 1.0, 0.0])
+        matrices = [np.ones((2, 1)) for _ in initial]
+        windows = [np.array([[0.0, 6.5]]) for _ in initial]
+        curves = [
+            PchipInterpolator([0.0, 86400.0, 345600.0], [0.0, 1.0, 2.0])
+            for _ in initial
+        ]
 
         def fake_minimize(fun, x0, **kwargs):
-            np.testing.assert_array_equal(x0, [1.0, 1.0, 0.0])
-            assert len(kwargs["bounds"]) == 3
-            assert kwargs["options"] == {"maxiter": 60, "ftol": 1e-3}
-            assert kwargs["method"] == "SLSQP"
-            _, gradient = fun(np.array([1.0, 1.0, 0.0]))
-            assert gradient[2] == 0
-            assert gradient[0] < 0
-            constraint = kwargs["constraints"]["fun"]
-            np.testing.assert_allclose(constraint(np.array([1.0, 1.0, 0.0])), 2.0)
-            np.testing.assert_allclose(constraint(np.array([2.0, 0.0, 0.0])), 2.25)
-            np.testing.assert_allclose(constraint(np.array([1.0, 1.0, 1.0])), -0.25)
-            np.testing.assert_array_equal(
-                kwargs["constraints"]["jac"](x0), [-2.0, -2.0, -2.0]
-            )
-            # Verify a feasible optimizer output can include a formerly unselected target.
-            return SimpleNamespace(
-                success=True, x=np.array([0.0, 1.0, 2.0]), nit=1, message="test"
-            )
+            self.assertEqual(len(x0), 4)
+            self.assertEqual(kwargs["options"], {"maxiter": 60, "ftol": 1e-3})
+            self.assertEqual(kwargs["method"], "SLSQP")
+            self.assertEqual(len(kwargs["bounds"]), 4)
+            _, gradient = fun(x0)
+            np.testing.assert_array_equal(gradient[2:], [0.0, 0.0])
+            constraint = kwargs["constraints"][0]
+            self.assertTrue(np.all(constraint["fun"](x0) >= -1e-10))
+            self.assertEqual(constraint["jac"](x0).shape, (3, 4))
+            return SimpleNamespace(success=True, x=x0, nit=1, message="test")
 
-        self.enterContext(patch.object(scheduling, "minimize", fake_minimize))
-        result = sim.optimize_life_expected_yield(6.5 * u.day, mode)
-        np.testing.assert_array_equal(result.to_value(u.day), [0.0, 1.0, 2.0])
-        assert sim._life_slsqp_optimization["n_variables"] == 3
+        with patch.object(scheduling, "minimize", fake_minimize):
+            allocation, visits, _ = scheduling.refine_windowed_slsqp(
+                initial, [0, 1], matrices, curves, windows, 6.5, 0.25, 2.0, 5.0
+            )
+        np.testing.assert_array_equal(allocation, initial)
+        self.assertEqual([v.star for v in visits], [0, 1])
 
 
 class TestLinearJRevisits(unittest.TestCase):
@@ -1252,7 +1268,9 @@ class TestLinearJRevisits(unittest.TestCase):
 
     def test_planning_orbit_keeps_planet_identity(self):
         """A quarter-period face-on circular orbit rotates by 90 degrees."""
-        from EXOSIMS.util.LIFEScheduling import planning_orbital_positions
+        from EXOSIMS.SimulatedUniverse.LIFESimulatedUniverse import (
+            planning_orbital_positions,
+        )
 
         system = {
             "e": np.array([0.0, 0.0]),
@@ -1272,136 +1290,6 @@ class TestLinearJRevisits(unittest.TestCase):
         np.testing.assert_array_equal(
             system["planet_sky_positions"].value, [[1.0, 0.0], [2.0, 0.0]]
         )
-
-    def test_batched_planning_information_matches_reference(self):
-        """Verify native optical equivalence without remote catalog downloads."""
-        from EXOSIMS.Observatory.LIFEObservatory import LIFEObservatory
-        from EXOSIMS.OpticalSystem.LIFEOpticalSystem import LIFEOpticalSystem
-        from EXOSIMS.PlanetPhysicalModel.LIFEPlanetPhysicalModel import (
-            LIFEPlanetPhysicalModel,
-        )
-        from EXOSIMS.TargetList.LIFETargetList import LIFETargetList
-        from EXOSIMS.ZodiacalLight.LIFEZodiacalLight import LIFEZodiacalLight
-        from scipy.interpolate import LinearNDInterpolator
-
-        # Only the explicit optical evaluator is needed. Avoid the
-        # prototype constructors' unrelated Vega photometry downloads.
-        optical = LIFEOpticalSystem.__new__(LIFEOpticalSystem)
-        optical.pupilDiam = 3.0 * u.m
-        optical.pupilArea = np.pi * optical.pupilDiam**2 / 4
-        zodi = LIFEZodiacalLight.__new__(LIFEZodiacalLight)
-        zodi.zodi_intens_unit = u.W / (u.m**2 * u.sr * u.um)
-        zodi.zodi_intens_unit_photon = u.photon / (u.s * u.m**2 * u.um * u.sr)
-        zodi.load_zodi_wavelength_data()
-        zodi.load_zodi_spatial_data()
-        zodi.zodi_intensity_interp = LinearNDInterpolator(
-            zodi.zodi_points.value, zodi.zodi_values.value, fill_value=np.nan
-        )
-        base_mode = dict(
-            SNR=5.0,
-            lam=11 * u.um,
-            deltaLam=2 * u.um,
-            attenuation=0.6,
-            inst=dict(
-                name="LIFE-spectrometer",
-                Rs=33.3,
-                QE=lambda wl: np.full(wl.shape, 0.7) / u.photon,
-                idark=0.001 / u.s,
-                texp=100 * u.s,
-                sread=0.1,
-            ),
-            LIFE_background_method="fourier",
-            LIFE_local_zodi_method="analytic",
-            LIFE_fov_boundary="circle",
-            LIFE_fov_taper="none",
-        )
-        positions = LIFEObservatory.calculate_collector_positions(
-            np.array([0, 60, 120]) * u.deg,
-            nulling_baseline=20.0,
-            baseline_ratio=6.0,
-            nulling_baseline_range=None,
-            imaging_baseline_range=None,
-        )
-        context = dict(
-            temperature=288 * u.K,
-            position_angle=0 * u.rad,
-            nEZ=1.0,
-            collector_positions=positions,
-            sky_positions=None,
-            pixel_solid_angles=None,
-            detector_pixels_per_output=3.0,
-            rotation_fractions=np.array([0.0, 0.3, 0.7]),
-        )
-        tl = SimpleNamespace(
-            Name=["STAR_A"],
-            OpticalSystem=optical,
-            ZodiacalLight=zodi,
-            Teff=np.array([5772.0]) * u.K,
-            radius=np.array([1.0]) * u.solRad,
-            diameter=np.array([0.0009301]) * u.arcsec,
-            dist=np.array([10.0]) * u.pc,
-            L=np.ones(1),
-            life_reference_context=lambda *a: context.copy(),
-            blackbody_photon_flux_density=LIFETargetList.blackbody_photon_flux_density,
-        )
-
-        def system(count, dust):
-            """Construct one synthetic universe in stable planet order.
-
-            Args:
-                count (int): Number of planets.
-                dust (float): System-level exozodi abundance.
-
-            Returns:
-                dict: Physical and orbital arrays.
-            """
-            return {
-                "e": np.linspace(0, 0.1, count),
-                "nu": np.linspace(0.2, 0.8, count) * u.rad,
-                "Porb": np.linspace(40, 365, count) * u.day,
-                "a": np.linspace(0.3, 1, count) * u.AU,
-                "w": np.linspace(0.1, 0.3, count) * u.rad,
-                "O": np.linspace(0.2, 0.5, count) * u.rad,
-                "I": np.linspace(0.1, 0.7, count) * u.rad,
-                "star_distance": np.full(count, 10.0) * u.pc,
-                "planet_sky_positions": (
-                    np.column_stack(
-                        (np.linspace(0.03, 0.1, count), np.linspace(0.02, 0.06, count))
-                    )
-                    * u.arcsec
-                ),
-                "Tp": np.linspace(250, 330, count) * u.K,
-                "Rp": np.linspace(0.8, 1.7, count) * u.earthRad,
-                "nEZ": np.full(count, dust),
-            }
-
-        systems = [system(2, 3.0), system(0, 0.0), system(1, 0.0), system(2, 7.5)]
-        comp = LIFECompleteness.__new__(LIFECompleteness)
-        comp.PlanetPopulation = SimpleNamespace(
-            get_ppop_systems=lambda _: systems, get_ppop_star_id=lambda _: 0
-        )
-        comp.PlanetPhysicalModel = LIFEPlanetPhysicalModel
-
-        for method in ("hankel_log", "thin_rings"):
-            for local in ("mennesson", "darwinsim"):
-                mode = dict(
-                    base_mode,
-                    LIFE_exozodi_method=method,
-                    LIFE_local_zodi_model=local,
-                )
-                prepared = scheduling.BatchedPlanningStar(comp, tl, 0, mode)
-                for epoch in (None, 0.0, 5.0, 15.4):
-                    coordinates = ((90 + (epoch or 0)) * u.deg, 30 * u.deg)
-                    with self.subTest(method=method, local=local, epoch=epoch):
-                        direct = scheduling.planning_information_rate(
-                            comp, tl, 0, mode, coordinates, epoch=epoch
-                        )
-                        batched = prepared.rate(coordinates, epoch)
-                        self.assertEqual(batched.shape, direct.shape)
-                        np.testing.assert_allclose(
-                            batched, direct, rtol=1e-9, atol=1e-14
-                        )
-                        np.testing.assert_array_equal(batched[direct == 0], 0.0)
 
     def test_repeated_dispatch_cursor(self):
         visits = tuple(scheduling.Visit(0, t, t, t + 1, 1) for t in (0.0, 2.0))
@@ -1473,10 +1361,12 @@ class TestGuidedTop3(unittest.TestCase):
             "life_mgg_top3": True,
             "completeness_specs": {"ppop_catalog": "planning.txt", "cachedir": "/new"},
         }
-        scheduling._validate_specs(original, current)
+        from EXOSIMS.util.LIFEDetectionCache import _validate_specs
+
+        _validate_specs(original, current)
         current["completeness_specs"]["ppop_catalog"] = "different.txt"
         with self.assertRaises(ValueError):
-            scheduling._validate_specs(original, current)
+            _validate_specs(original, current)
 
     def test_native_rejected_order_not_accepted(self):
         stars = [

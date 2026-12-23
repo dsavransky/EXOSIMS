@@ -1001,7 +1001,7 @@ def guided_swap_refinement(
 
 
 def plan_mgg(self, config, windows):
-    """Plan MGG-W and optionally refine the order with Top3.
+    """Plan MGG and optionally refine the order with Top3.
 
     Args:
         self (LIFESurveySimulation): Survey with initialized LIFE modules.

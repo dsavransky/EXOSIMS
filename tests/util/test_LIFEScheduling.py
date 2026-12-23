@@ -665,7 +665,7 @@ class TestLIFEWindowedScheduling(unittest.TestCase):
         check_witness(a, v, windows, 10)
 
     def test_mgg_parity_with_unrestricted_visibility(self):
-        """Compare MGG-W with original MGG at fe43c460."""
+        """Compare MGG with the original non-windowed MGG at fe43c460."""
         references = {
             "E": [
                 [0, 1, 0, 0, 7, 0],

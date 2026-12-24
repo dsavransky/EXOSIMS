@@ -1,9 +1,16 @@
 """End-to-end integration tests for LIFE missions."""
 
+import gzip
+import hashlib
 import json
+import os
+import signal
+import pickle
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 import astropy.units as u
 import numpy as np
@@ -17,6 +24,13 @@ from EXOSIMS.SurveySimulation.LIFESurveySimulation import (
     LIFESurveySimulation,
 )
 from EXOSIMS.TargetList.LIFETargetList import LIFETargetList
+from EXOSIMS.util.LIFEDetectionFingerprint import physical_inputs
+from EXOSIMS.util.LIFEPopulationCatalog import (
+    POPULATION_PRESETS,
+    PopulationPreset,
+    preset_catalog_path,
+)
+from EXOSIMS.util.read_ipcluster_ensemble import read_all
 from tests.TestSupport.LIFE import make_full_life_mission_specs
 
 
@@ -416,12 +430,59 @@ class TestLIFEMissionSim(unittest.TestCase):
             0 * u.day,
         )
 
+        # Capture native EXOSIMS archives before advancing each universe.
+        archive_dir = Path(specs["cachedir"]) / "ensemble_archives"
+        archive_dir.mkdir(exist_ok=True)
+        original_run = mission.run_sim
+
+        def run_and_archive():
+            original_run()
+            systems = su.dump_systems()
+            systems["MsTrue"] = mission.TargetList.MsTrue
+            systems["MsEst"] = mission.TargetList.MsEst
+            universe_id = systems["ppop_universe_id"]
+
+            archive = {
+                "DRM": deepcopy(survey.DRM),
+                "systems": systems,
+                "seed": survey.seed,
+            }
+
+            with (archive_dir / f"run_{universe_id}.pkl").open("wb") as f:
+                pickle.dump(archive, f)
+
         # Execute all three realizations, including universe zero.
-        results = mission.run_ensemble(
-            3,
-            genNewPlanets=True,
-            rewindPlanets=True,
-        )
+        with patch.object(mission, "run_sim", side_effect=run_and_archive):
+            results = mission.run_ensemble(
+                3,
+                genNewPlanets=True,
+                rewindPlanets=True,
+            )
+
+        archives = {
+            item["systems"]["ppop_universe_id"]: item
+            for item in read_all(str(archive_dir))
+        }
+
+        self.assertEqual(set(archives), {0, 1, 2})
+
+        for universe_id, drm in enumerate(results):
+            archive = archives[universe_id]
+            systems = archive["systems"]
+
+            self.assertEqual(set(archive), {"DRM", "systems", "seed"})
+            self.assertEqual(len(archive["DRM"]), len(drm))
+            self.assertEqual(len(systems["Rp"]), [2, 1, 0][universe_id])
+            self.assertTrue(systems["Rp"].unit.is_equivalent(u.earthRad))
+
+            for saved, original in zip(archive["DRM"], drm):
+                np.testing.assert_array_equal(
+                    saved["det_status"], original["det_status"]
+                )
+                np.testing.assert_array_equal(saved["det_SNR"], original["det_SNR"])
+                np.testing.assert_array_equal(saved["plan_inds"], original["plan_inds"])
+                self.assertEqual(saved["det_time"], original["det_time"])
+                self.assertTrue(np.all(saved["plan_inds"] < len(systems["Rp"])))
 
         self.assertEqual(len(results), 3)
         self.assertEqual(
@@ -1201,6 +1262,281 @@ class TestLIFEMissionSim(unittest.TestCase):
             su.r.to_value(u.AU),
             initial_positions.to_value(u.AU),
         )
+
+    def test_scheduler_objectives(self):
+        """Initialize all eight combinations without a manual policy call."""
+        specs = make_full_life_mission_specs(self)
+        specs.update(
+            forceStaticEphem=False,
+            missionStart=60634.0,
+            missionLife=(10.0 * u.day).to_value(u.year),
+            missionPortion=1.0,
+            ko_dtStep=1.0,
+            nokoMap=False,
+            nofZ=False,
+            seed=42,
+            nopar=True,
+            cherryPickStars=["STAR_A", "STAR_B", "STAR_C"],
+        )
+        path = Path(specs["cachedir"]) / "automatic_scheduler.json"
+        for policy in ("mgg", "ayo", "slsqp", "linearj"):
+            for objective in ("E", "P"):
+                with self.subTest(policy=policy, objective=objective):
+                    specs.update(life_scheduler=policy, life_objective=objective)
+                    path.write_text(json.dumps(specs))
+                    mission = MissionSim(scriptfile=str(path))
+                    survey = mission.SurveySimulation
+                    self.assertIsNone(survey._life_scheduling_config)
+                    self.assertEqual(survey._outspec["life_scheduler"], policy)
+                    self.assertEqual(survey._outspec["life_objective"], objective)
+                    for attempt in range(2):
+                        mission.run_sim()
+                        config = survey._life_scheduling_config
+                        self.assertEqual(config["policy"], policy)
+                        self.assertEqual(config["objective"], objective)
+                        self.assertLessEqual(
+                            survey.TimeKeeping.currentTimeNorm, 10 * u.day
+                        )
+                        if attempt == 0:
+                            survey.reset_sim(genNewPlanets=False, seed=42)
+                            self.assertIsNone(survey._life_scheduling_config)
+
+    def test_checkpoint_resume(self):
+        """Resume an interrupted physical mission and compare detection records."""
+        specs = make_full_life_mission_specs(self)
+        specs.update(
+            forceStaticEphem=False,
+            missionStart=60634.0,
+            missionLife=(10.0 * u.day).to_value(u.year),
+            missionPortion=1.0,
+            ko_dtStep=1.0,
+            nokoMap=False,
+            nofZ=False,
+            seed=42,
+            nopar=True,
+            cherryPickStars=["STAR_A", "STAR_B", "STAR_C"],
+            life_scheduler="mgg",
+            life_objective="E",
+        )
+        baseline = MissionSim(**deepcopy(specs))
+        baseline.run_sim()
+        self.assertGreater(len(baseline.SurveySimulation.DRM), 0)
+        specs["life_checkpoint_dir"] = str(Path(specs["cachedir"]) / "checkpoint")
+        interrupted = MissionSim(**deepcopy(specs))
+        survey = interrupted.SurveySimulation
+        original = survey.observation_detection
+
+        def interrupt(*args, **kwargs):
+            result = original(*args, **kwargs)
+            os.kill(os.getpid(), signal.SIGINT)
+            return result
+
+        with patch.object(survey, "observation_detection", side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                interrupted.run_sim()
+        self.assertEqual(len(survey.DRM), 1)
+        specs["life_resume"] = True
+        resumed = MissionSim(**deepcopy(specs))
+        resumed.run_sim()
+        expected = baseline.SurveySimulation.DRM
+        actual = resumed.SurveySimulation.DRM
+        self.assertEqual(len(expected), len(actual))
+        for left, right in zip(expected, actual):
+            for key in ("star_ind", "ObsNum", "arrival_time", "det_time"):
+                self.assertEqual(left[key], right[key])
+            for key in ("plan_inds", "det_status", "det_SNR"):
+                np.testing.assert_array_equal(left[key], right[key])
+        self.assertEqual(
+            baseline.TimeKeeping.currentTimeNorm,
+            resumed.TimeKeeping.currentTimeNorm,
+        )
+        incompatible = MissionSim(**{**deepcopy(specs), "life_objective": "P"})
+        with self.assertRaises(ValueError):
+            incompatible.run_sim()
+
+    def test_json_worker_budget(self):
+        """Exercise top-level worker configuration through native JSON missions."""
+        specs = make_full_life_mission_specs(self)
+        specs.update(seed=42, nopar=True)
+        specs["observingModes"][0]["LIFE_local_zodi_model"] = "darwinsim"
+        directory = Path(specs["cachedir"])
+        script = directory / "worker_budget.json"
+
+        def initialize(workers):
+            config = deepcopy(specs)
+            config["life_workers"] = workers
+            config["life_detection_cache_dir"] = str(
+                directory / f"detection_workers_{workers}"
+            )
+            script.write_text(json.dumps(config), encoding="utf-8")
+            mission = MissionSim(scriptfile=str(script))
+            self.assertEqual(mission.Completeness.life_workers, workers)
+            self.assertEqual(mission.Completeness._outspec["life_workers"], workers)
+            return mission
+
+        serial = initialize(1)
+        with patch(
+            "EXOSIMS.Completeness.LIFECompleteness.ThreadPoolExecutor",
+            wraps=ThreadPoolExecutor,
+        ) as pool:
+            with patch.object(
+                ThreadPoolExecutor,
+                "submit",
+                autospec=True,
+                side_effect=ThreadPoolExecutor.submit,
+            ) as submit:
+                threaded = initialize(2)
+            pool.assert_any_call(max_workers=2)
+            self.assertGreaterEqual(submit.call_count, 2)
+
+        self.assertGreater(
+            threaded.Completeness.life_detection_cache_stats["misses"], 0
+        )
+        self.assertEqual(
+            threaded.Completeness.life_detection_cache_stats["invalid_entries"], 0
+        )
+        np.testing.assert_array_equal(serial.TargetList.Name, threaded.TargetList.Name)
+        for name in ("int_comp", "intCutoff_comp"):
+            np.testing.assert_array_equal(
+                getattr(serial.TargetList, name), getattr(threaded.TargetList, name)
+            )
+
+        for index in range(serial.TargetList.nStars):
+            matrices = []
+            for mission in (serial, threaded):
+                tl = mission.TargetList
+                mode = next(
+                    mode
+                    for mode in tl.OpticalSystem.observingModes
+                    if mode["detectionMode"]
+                )
+                matrices.append(
+                    mission.Completeness.get_ppop_detection_times(
+                        tl, index, mode
+                    ).to_value(u.s)
+                )
+            np.testing.assert_array_equal(*matrices)
+
+    def test_example_worker_budget(self):
+        """Keep the worker setting at mission scope in both LIFE examples."""
+        directory = Path(__file__).resolve().parents[1] / "EXOSIMS" / "Scripts"
+        for name in ("LIFE_demo.json", "LIFE_reference.json"):
+            with self.subTest(script=name):
+                specs = json.loads((directory / name).read_text(encoding="utf-8"))
+                self.assertEqual(specs["life_workers"], "auto")
+                self.assertNotIn("life_workers", specs["completeness_specs"])
+
+    def test_invalid_configuration(self):
+        """Reject invalid scheduler and objective identifiers."""
+        specs = make_full_life_mission_specs(self)
+        for key, value in (("life_scheduler", "invalid"), ("life_objective", "X")):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    MissionSim(**{**specs, key: value})
+
+    def test_native_json_population_presets(self):
+        """Preserve independent populations and physical fingerprint inputs."""
+        specs = make_full_life_mission_specs(self, multiple_mission_universes=True)
+        specs.update(seed=42, nopar=True)
+        planning = specs["completeness_specs"]
+        planning_path = Path(planning["ppop_catalog"])
+        evaluation_path = Path(specs["ppop_catalog"])
+
+        # Presets require a complete generating-star mapping in the records.
+        # The existing fixture has no planning planets around STAR_B.
+        row = evaluation_path.read_bytes().splitlines()[2]
+        with planning_path.open("ab") as stream:
+            stream.write(row + b"\n")
+
+        # The explicit reference and compact input cover the same three stars
+        # and identical uniformly spaced rotation angles.
+        specs["cherryPickStars"] = ["STAR_A", "STAR_B", "STAR_C"]
+        specs["life_reference_observation"]["rotation_angles_deg"] = [0.0, 120.0, 240.0]
+        portable = deepcopy(specs)
+        portable.pop("cherryPickStars")
+        rotation = portable["life_reference_observation"]
+        rotation.pop("rotation_angles_deg")
+        rotation["rotation_samples"] = 3
+        downloads = str(Path(specs["cachedir"]) / "preset_downloads")
+        portable["downloadsdir"] = downloads
+        portable["completeness_specs"]["downloadsdir"] = downloads
+        presets = {}
+        archives = {}
+        for identifier, config in (
+            ("test_evaluation", portable),
+            ("test_planning", portable["completeness_specs"]),
+        ):
+            raw = Path(config["ppop_catalog"]).read_bytes()
+            archive = gzip.compress(raw, mtime=0)
+            presets[identifier] = PopulationPreset(
+                total_universes=config.pop("ppop_total_universes"),
+                nstars=config.pop("ppop_nstars"),
+                planet_count=len(raw.splitlines()) - 2,
+                sha256=hashlib.sha256(raw).hexdigest(),
+                gzip_sha256=hashlib.sha256(archive).hexdigest(),
+            )
+            archives[identifier] = archive
+            config["ppop_catalog"] = identifier
+            config.pop("ppop_star_names")
+
+        original = MissionSim(**deepcopy(specs))
+        with patch.dict(POPULATION_PRESETS, presets):
+            for identifier, archive in archives.items():
+                path = preset_catalog_path(identifier, downloads)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.with_suffix(".txt.gz").write_bytes(archive)
+
+            script = Path(specs["cachedir"]) / "portable_population.json"
+            script.write_text(json.dumps(portable), encoding="utf-8")
+            mission = MissionSim(scriptfile=str(script))
+            su = mission.SimulatedUniverse
+            reference = original.SimulatedUniverse
+            evaluation = su.PlanetPopulation
+            planning = mission.TargetList.Completeness.PlanetPopulation
+            self.assertIsNot(evaluation, planning)
+            np.testing.assert_array_equal(
+                mission.TargetList.Name, original.TargetList.Name
+            )
+            np.testing.assert_array_equal(
+                mission.TargetList.Name, ["STAR_B", "STAR_C", "STAR_A"]
+            )
+            self.assertEqual(
+                mission.TargetList._outspec["life_reference_observation"],
+                rotation,
+            )
+            for identifier, population in (
+                ("test_evaluation", evaluation),
+                ("test_planning", planning),
+            ):
+                preset = presets[identifier]
+                self.assertEqual(population.ppop_sha256, preset.sha256)
+                self.assertEqual(population.ppop_total_universes, 3)
+                self.assertEqual(population.ppop_nstars, 3)
+                self.assertEqual(
+                    population.ppop_catalog,
+                    str(preset_catalog_path(identifier, downloads)),
+                )
+            self.assertNotEqual(evaluation.ppop_sha256, planning.ppop_sha256)
+            np.testing.assert_array_equal(su.Rp, reference.Rp)
+            np.testing.assert_array_equal(su.plan2star, reference.plan2star)
+            self.assertEqual(su._outspec["ppop_catalog"], evaluation.ppop_catalog)
+            self.assertEqual(su._outspec["ppop_total_universes"], 3)
+
+            fingerprints = []
+            for sim in (original, mission):
+                tl = sim.TargetList
+                mode = next(
+                    mode
+                    for mode in tl.OpticalSystem.observingModes
+                    if mode["detectionMode"]
+                )
+                fingerprints.append(physical_inputs(tl.Completeness, tl, 0, mode))
+            self.assertEqual(*fingerprints)
+
+            mission.SurveySimulation.reset_sim(genNewPlanets=False)
+            np.testing.assert_array_equal(su.Rp, reference.Rp)
+            np.testing.assert_array_equal(su.plan2star, reference.plan2star)
+            self.assertEqual(su._outspec["ppop_universe_id"], 0)
 
 
 if __name__ == "__main__":

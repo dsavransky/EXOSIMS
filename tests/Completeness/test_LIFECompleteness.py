@@ -622,6 +622,7 @@ class TestLIFECompleteness(unittest.TestCase):
                 "PlanetPopulation": "LIFEPlanetPopulation",
                 "PlanetPhysicalModel": "LIFEPlanetPhysicalModel",
             },
+            life_detection_cache_dir=False,
             cachedir=temp.name,
             verbose=False,
         )
@@ -962,6 +963,98 @@ class TestLIFECompleteness(unittest.TestCase):
             )
 
             self.assertEqual(evaluator.call_count, 5)
+
+    def test_default_detection_cache(self):
+        """Use the native cache directory and preserve explicit opt-out."""
+        native, tl, mode = self.make_ppop_detection_case()
+        pop = native.PlanetPopulation
+        specs = dict(
+            ppop_catalog=pop.ppop_catalog,
+            ppop_total_universes=pop.ppop_total_universes,
+            ppop_nstars=pop.ppop_nstars,
+            ppop_star_names=pop.ppop_star_names,
+            modules={
+                "PlanetPopulation": "LIFEPlanetPopulation",
+                "PlanetPhysicalModel": "LIFEPlanetPhysicalModel",
+            },
+            cachedir=native.cachedir,
+            verbose=False,
+        )
+        expected = Path(native.cachedir).resolve() / "LIFE" / "detection"
+        self.assertIsNone(native._life_detection_cache)
+        self.assertIs(native._outspec["life_detection_cache_dir"], False)
+        cold = LIFECompleteness(**specs)
+        warm = LIFECompleteness(**specs, life_detection_cache_dir=None)
+        disabled = LIFECompleteness(
+            **specs,
+            life_detection_cache_dir=native._outspec["life_detection_cache_dir"],
+        )
+        self.assertIsNone(disabled._life_detection_cache)
+        self.assertIs(disabled._outspec["life_detection_cache_dir"], False)
+        for comp in (cold, warm):
+            self.assertEqual(comp._life_detection_cache.directory, expected)
+            self.assertEqual(comp._outspec["life_detection_cache_dir"], str(expected))
+        for index in (0, 1):
+            reference = native.get_ppop_detection_times(tl, index, mode)
+            calculated = cold.get_ppop_detection_times(tl, index, mode)
+            np.testing.assert_array_equal(calculated.value, reference.value)
+            with patch.object(
+                warm,
+                "_calculate_ppop_detection_times",
+                side_effect=AssertionError("Unexpected calculation"),
+            ):
+                loaded = warm.get_ppop_detection_times(tl, index, mode)
+            np.testing.assert_array_equal(loaded.value, reference.value)
+        self.assertEqual(cold.life_detection_cache_stats["misses"], 2)
+        self.assertEqual(warm.life_detection_cache_stats["disk_hits"], 2)
+
+    def test_parallel_detection_cache(self):
+        """Compare cold threaded matrices and warm cache reuse to serial physics."""
+        native, tl, mode = self.make_ppop_detection_case()
+        mode = dict(mode, LIFE_local_zodi_model="darwinsim")
+        pop = native.PlanetPopulation
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        specs = dict(
+            ppop_catalog=pop.ppop_catalog,
+            ppop_total_universes=pop.ppop_total_universes,
+            ppop_nstars=pop.ppop_nstars,
+            ppop_star_names=pop.ppop_star_names,
+            modules={
+                "PlanetPopulation": "LIFEPlanetPopulation",
+                "PlanetPhysicalModel": "LIFEPlanetPhysicalModel",
+            },
+            life_detection_cache_dir=directory.name,
+            cachedir=native.cachedir,
+            verbose=False,
+            life_workers=2,
+        )
+        cold = LIFECompleteness(**specs)
+        cold.prepare_ppop_detection_times(tl, [0, 1, 0], mode)
+        self.assertEqual(cold.life_detection_cache_stats["misses"], 2)
+        warm = LIFECompleteness(**specs)
+        with patch.object(
+            warm, "_calculate_ppop_detection_times", side_effect=AssertionError
+        ):
+            warm.prepare_ppop_detection_times(tl, [1, 0], mode)
+        self.assertEqual(warm.life_detection_cache_stats["disk_hits"], 2)
+        for index in (0, 1):
+            expected = native.get_ppop_detection_times(tl, index, mode)
+            for comp in (cold, warm):
+                actual = comp.get_ppop_detection_times(tl, index, mode)
+                np.testing.assert_array_equal(actual.value, expected.value)
+
+    def test_worker_configuration(self):
+        """Reject invalid worker counts and bound automatic selection."""
+        resolve = LIFECompleteness._resolve_life_workers
+        for value in (True, False, 0, -1, 1.5, None, "2"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                resolve(value)
+        self.assertEqual(resolve(16), 16)
+        with patch("os.cpu_count", return_value=18):
+            self.assertEqual(resolve("auto"), 4)
+        with patch("os.cpu_count", return_value=None):
+            self.assertEqual(resolve("auto"), 1)
 
     def test_persistent_detection_cache(self):
         """Preserve native physics across independent cache instances."""

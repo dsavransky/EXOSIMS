@@ -15,6 +15,7 @@ from EXOSIMS.util.LIFEDetectionCache import (
     TemporalWindow,
     _load_temporal_planning,
 )
+from EXOSIMS.util.LIFELiveTemporalPlanning import prepare_windows
 
 # ============================================================
 # Shared objective and feasibility utilities
@@ -1049,6 +1050,13 @@ def plan_mgg(self, config, windows):
                 for i, (w, m) in enumerate(zip(windows, config["planning_matrices"]))
             )
             common = windows
+            # DarwinSIM uses the same thread-safe optical path as the static
+            # parallel cache. Other foreground models retain the direct path.
+            if mode.get("LIFE_local_zodi_model") == "darwinsim":
+                for index, rate_windows in prepare_windows(
+                    self, config, windows, visits
+                ).items():
+                    stars[index]._rates = rate_windows
         visits, _, metrics, trace = guided_swap_refinement(
             visits,
             stars,

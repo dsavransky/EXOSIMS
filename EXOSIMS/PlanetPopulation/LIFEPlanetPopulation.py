@@ -12,6 +12,10 @@ import astropy.units as u
 import numpy as np
 
 from EXOSIMS.Prototypes.PlanetPopulation import PlanetPopulation
+from EXOSIMS.util.LIFEPopulationCatalog import (
+    get_population_preset,
+    resolve_ppop_catalog,
+)
 
 
 def ppop_sky_positions(radius_au, inclination, node, argument, distance_pc):
@@ -108,6 +112,13 @@ class LIFEPlanetPopulation(PlanetPopulation):
         if ppop_catalog is None:
             raise ValueError("ppop_catalog is required.")
 
+        preset = get_population_preset(ppop_catalog)
+        if preset is not None:
+            if ppop_total_universes is None:
+                ppop_total_universes = preset.total_universes
+            if ppop_nstars is None:
+                ppop_nstars = preset.nstars
+
         for name, number in (
             ("ppop_total_universes", ppop_total_universes),
             ("ppop_nstars", ppop_nstars),
@@ -118,6 +129,12 @@ class LIFEPlanetPopulation(PlanetPopulation):
                 or number < 1
             ):
                 raise ValueError(f"{name} must be a positive integer.")
+
+        if preset is not None and (
+            ppop_total_universes != preset.total_universes
+            or ppop_nstars != preset.nstars
+        ):
+            raise ValueError("P-Pop counts disagree with the population preset.")
 
         # Avoid silently replacing catalog statistics with a different
         # model's occurrence rate, sampling ranges or orbit scaling.
@@ -141,13 +158,10 @@ class LIFEPlanetPopulation(PlanetPopulation):
                 f"sampling overrides: {sorted(collision)}"
             )
 
-        path = Path(ppop_catalog).expanduser().resolve()
-        if not path.is_file():
-            raise FileNotFoundError(f"P-Pop catalog does not exist: {path}")
-        if path.suffix.lower() != ".txt":
-            raise ValueError("Use an uncompressed P-Pop .txt catalog.")
+        path = resolve_ppop_catalog(ppop_catalog, specs.get("downloadsdir"))
 
         self.ppop_catalog = str(path)
+        self._ppop_catalog_identifier = ppop_catalog if preset is not None else None
         self.ppop_total_universes = int(ppop_total_universes)
         self.ppop_nstars = int(ppop_nstars)
 
@@ -229,6 +243,11 @@ class LIFEPlanetPopulation(PlanetPopulation):
         if len(set(source_names.values())) != len(source_names):
             raise ValueError("One P-Pop star name maps to multiple Nstar identifiers.")
 
+        if preset is not None and (
+            count != preset.planet_count or len(source_names) != preset.nstars
+        ):
+            raise ValueError("P-Pop records disagree with the population preset.")
+
         if self.ppop_star_names is not None:
             for star_id, name in source_names.items():
                 if normalized_names[star_id] != name:
@@ -253,6 +272,8 @@ class LIFEPlanetPopulation(PlanetPopulation):
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         self.ppop_sha256 = digest.hexdigest()
+        if preset is not None and self.ppop_sha256 != preset.sha256:
+            raise ValueError("P-Pop population preset SHA-256 mismatch.")
 
         # Constructor values are observed catalog bounds, not a P-Pop PDF.
         # Do not call the inherited distribution methods: overridden below.

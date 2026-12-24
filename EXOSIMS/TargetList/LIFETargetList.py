@@ -16,6 +16,35 @@ from EXOSIMS.Prototypes.TargetList import TargetList
 from EXOSIMS.util.get_module import get_module
 
 
+def reference_rotation_angles(config):
+    """Resolve explicit degrees or a uniform full-rotation sample count.
+
+    Args:
+        config (dict): Reference observing conditions.
+
+    Returns:
+        array-like: Rotation angles in degrees, excluding the repeated
+            endpoint at 360 degrees when generated.
+    """
+    explicit = "rotation_angles_deg" in config
+    sampled = "rotation_samples" in config
+    if explicit == sampled:
+        raise ValueError(
+            "Specify exactly one of rotation_angles_deg or rotation_samples."
+        )
+    if explicit:
+        return config["rotation_angles_deg"]
+
+    count = config["rotation_samples"]
+    if (
+        isinstance(count, (bool, np.bool_))
+        or not isinstance(count, (int, np.integer))
+        or count <= 0
+    ):
+        raise ValueError("rotation_samples must be a positive integer.")
+    return np.linspace(0.0, 360.0, count, endpoint=False)
+
+
 class _CatalogOnlyReady(Exception):
     """Signal completion of physical stellar initialization."""
 
@@ -25,6 +54,8 @@ class LIFETargetList(TargetList):
 
     No V-band photometry is fabricated, and stellar masses are taken from LTC4.
     Catalog-only construction stops at ``calc_all_JEZ0``.
+    When both populations use verified presets, the target list automatically
+    selects their generating stars unless cherryPickStars is explicitly set.
     Full construction initializes thermal exozodi reference intensities,
     reference detection limits and physical population completeness.
 
@@ -40,8 +71,15 @@ class LIFETargetList(TargetList):
             Stop after physical stellar initialization without calculating
             detection limits or population completeness.
         life_reference_observation (dict or None):
-            Explicit reference observing conditions for sensitivity
-            calculations. None leaves the reference provider unconfigured.
+            Reference observing conditions for sensitivity calculations.
+            Specify either rotation_angles_deg (degrees) or rotation_samples
+            (positive integer, uniformly spaced over [0, 360) degrees).
+            temperature_K is in kelvin, position_angle_deg and
+            local_zodi_longitude_deg are in degrees, nEZ is in zodis,
+            and detector_pixels_per_output is a dimensionless pixel count.
+            Optional sky_positions_rad and pixel_solid_angles_sr are in
+            radians and steradians; rotation_fractions are dimensionless.
+            None leaves the reference provider unconfigured.
         **specs (dict):
             Configuration passed to the inherited EXOSIMS module.
 
@@ -172,6 +210,50 @@ class LIFETargetList(TargetList):
                 f"LIFEStarCatalog is missing attributes: {sorted(missing)}"
             )
 
+    def _select_population_targets(self):
+        """Infer target names from verified presets unless explicitly selected.
+
+        Preserve stellar-catalog order and spelling. Planning and evaluation
+        presets must cover the same generating stars; each population retains
+        its own Nstar identifiers. Custom catalogs keep native selection.
+        """
+        if getattr(self, "cherryPickStars", None) is not None:
+            return
+
+        evaluation = getattr(self, "PlanetPopulation", None)
+        completeness = getattr(self, "Completeness", None)
+        planning = getattr(completeness, "PlanetPopulation", None)
+        if not all(
+            getattr(pop, "_ppop_catalog_identifier", None)
+            for pop in (evaluation, planning)
+        ):
+            return
+
+        expected = set(evaluation._ppop_star_names_by_id.values())
+        if expected != set(planning._ppop_star_names_by_id.values()):
+            raise ValueError("LIFE planning and evaluation preset stars disagree.")
+
+        names = []
+        found = set()
+        for name in self.Name:
+            normalized = evaluation._normalize_star_name(name)
+            if normalized not in expected:
+                continue
+            if normalized in found:
+                raise ValueError(f"Duplicate LIFE stellar catalog match: {name}")
+            names.append(str(name))
+            found.add(normalized)
+
+        if found != expected:
+            raise ValueError(
+                "LIFE stellar catalog is missing preset stars: "
+                f"{sorted(expected - found)}"
+            )
+
+        # The parent applies cherryPickStars after importing catalog attributes.
+        self.cherryPickStars = names
+        self._outspec["cherryPickStars"] = names
+
     def populate_target_list(self, **specs):
         """Populate stellar properties and configure reference observations.
 
@@ -181,6 +263,7 @@ class LIFETargetList(TargetList):
                 geometry and optional LIFE reference observing conditions.
         """
         super().populate_target_list(**specs)
+        self._select_population_targets()
 
         config = specs.get("life_reference_observation")
         self._outspec["life_reference_observation"] = config
@@ -193,7 +276,6 @@ class LIFETargetList(TargetList):
             raise TypeError("life_reference_observation must be a dictionary.")
 
         required = {
-            "rotation_angles_deg",
             "temperature_K",
             "position_angle_deg",
             "nEZ",
@@ -202,6 +284,8 @@ class LIFETargetList(TargetList):
         }
 
         optional = {
+            "rotation_angles_deg",
+            "rotation_samples",
             "rotation_fractions",
             "sky_positions_rad",
             "pixel_solid_angles_sr",
@@ -219,6 +303,8 @@ class LIFETargetList(TargetList):
             raise ValueError(
                 f"Unknown LIFE reference observation inputs: {sorted(unexpected)}"
             )
+
+        rotation_angles = reference_rotation_angles(config)
 
         geometry_keys = (
             "nulling_baseline",
@@ -267,7 +353,7 @@ class LIFETargetList(TargetList):
             observatory_class,
             baseline_policy=baseline_policy,
             **{key: specs[key] for key in geometry_keys},
-            rotation_angles=u.Quantity(config["rotation_angles_deg"], u.deg),
+            rotation_angles=u.Quantity(rotation_angles, u.deg),
             temperature=temperature * u.K,
             position_angle=float(config["position_angle_deg"]) * u.deg,
             nEZ=nEZ,

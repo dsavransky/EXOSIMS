@@ -3,12 +3,15 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import signal
 
 import astropy.units as u
 import numpy as np
 from astropy.time import Time
 
 from EXOSIMS.Prototypes.SurveySimulation import SurveySimulation
+from EXOSIMS.TargetList.LIFETargetList import reference_rotation_angles
+from EXOSIMS.util import LIFECheckpoint as checkpoint
 from EXOSIMS.util import LIFEScheduling as scheduling
 
 
@@ -55,6 +58,10 @@ class LIFESurveySimulation(SurveySimulation):
             Enable inherited completeness diagnostic plots.
         debug_plot_path (str or None):
             Directory for diagnostic plots.
+        life_scheduler (str or None):
+            Automatic scheduler identifier; None preserves manual scheduling.
+        life_objective (str):
+            Expected yield (E) or probability of at least one detection (P).
         life_linearj_revisits (bool):
             Enable cumulative LinearJ revisits, default True.
         life_mgg_top3 (bool):
@@ -63,6 +70,10 @@ class LIFESurveySimulation(SurveySimulation):
             Optional verified fixed-geometry temporal cache for MGG.
         life_temporal_cache_config_hash (str or None):
             Expected SHA-256 configuration fingerprint for that cache.
+        life_checkpoint_dir (str or None):
+            Optional trusted local checkpoint directory.
+        life_resume (bool):
+            Restore an existing checkpoint instead of starting a new mission.
         **specs (dict):
             Configuration passed to the inherited EXOSIMS module.
 
@@ -90,10 +101,14 @@ class LIFESurveySimulation(SurveySimulation):
         include_known_RV=None,
         make_debug_bird_plots=False,
         debug_plot_path=None,
+        life_scheduler=None,
+        life_objective="E",
         life_linearj_revisits=True,
         life_mgg_top3=True,
         life_temporal_cache_dir=None,
         life_temporal_cache_config_hash=None,
+        life_checkpoint_dir=None,
+        life_resume=False,
         **specs,
     ):
         # MissionSim expands JSON before constructing modules. Also honor
@@ -108,6 +123,10 @@ class LIFESurveySimulation(SurveySimulation):
                 direct = yaml.safe_load(path.read_text())
             else:
                 direct = {}
+            life_checkpoint_dir = direct.get("life_checkpoint_dir", life_checkpoint_dir)
+            life_resume = direct.get("life_resume", life_resume)
+            life_scheduler = direct.get("life_scheduler", life_scheduler)
+            life_objective = direct.get("life_objective", life_objective)
             life_linearj_revisits = direct.get(
                 "life_linearj_revisits", life_linearj_revisits
             )
@@ -122,6 +141,15 @@ class LIFESurveySimulation(SurveySimulation):
         ):
             if not isinstance(value, (bool, np.bool_)):
                 raise ValueError(f"{name} must be boolean.")
+        if life_scheduler is not None and life_scheduler not in (
+            "ayo",
+            *scheduling.WINDOWED_POLICIES,
+        ):
+            raise ValueError("Unknown LIFE scheduling policy.")
+        if life_objective not in ("E", "P"):
+            raise ValueError("Objective must be E or P.")
+        self.life_scheduler = life_scheduler
+        self.life_objective = life_objective
         self.life_linearj_revisits = bool(life_linearj_revisits)
         self.life_mgg_top3 = bool(life_mgg_top3)
         if (life_temporal_cache_dir is None) != (
@@ -168,11 +196,37 @@ class LIFESurveySimulation(SurveySimulation):
             self._life_temporal_input_specs = deepcopy(
                 {**{k: v for k, v in specs.items() if k != "logger"}, **parent}
             )
+        if not isinstance(life_resume, bool):
+            raise ValueError("life_resume must be boolean.")
+        if life_resume and life_checkpoint_dir is None:
+            raise ValueError("Resume requires a checkpoint directory.")
+        if life_checkpoint_dir is not None and (
+            life_scheduler is None or "seed" not in specs
+        ):
+            raise ValueError("Checkpointing requires a JSON scheduler and explicit seed.")
+        self.life_checkpoint_dir = (
+            None if life_checkpoint_dir is None else str(life_checkpoint_dir)
+        )
+        self.life_resume = life_resume
+        self._life_checkpoint_specs = deepcopy({
+            **{k: v for k, v in specs.items() if k != "logger"},
+            **parent,
+            "life_scheduler": life_scheduler,
+            "life_objective": life_objective,
+            "life_linearj_revisits": self.life_linearj_revisits,
+            "life_mgg_top3": self.life_mgg_top3,
+            "life_temporal_cache_dir": self.life_temporal_cache_dir,
+            "life_temporal_cache_config_hash": self.life_temporal_cache_config_hash,
+        }) if life_checkpoint_dir is not None else None
         self._life_scheduling_config = None
         self._life_snr_squared = None
         self._life_last_visit_snr = None
         super().__init__(scriptfile=scriptfile, **parent, **specs)
         self._outspec.update(
+            life_checkpoint_dir=self.life_checkpoint_dir,
+            life_resume=self.life_resume,
+            life_scheduler=self.life_scheduler,
+            life_objective=self.life_objective,
             life_linearj_revisits=self.life_linearj_revisits,
             life_mgg_top3=self.life_mgg_top3,
             life_temporal_cache_dir=self.life_temporal_cache_dir,
@@ -501,6 +555,48 @@ class LIFESurveySimulation(SurveySimulation):
         )
 
     def run_sim(self):
+        """Run the survey, optionally saving at safe interruption boundaries."""
+        if self.life_checkpoint_dir is None:
+            return self._run_life_survey()
+        path = Path(self.life_checkpoint_dir) / "mission.pkl"
+        identity = checkpoint.fingerprint(self, self._life_checkpoint_specs)
+        mode = self.TargetList.filter_mode
+        if self.DRM or self.TimeKeeping.currentTimeNorm != 0 * u.day:
+            raise ValueError("Checkpoint runs require a freshly initialized mission.")
+        if self.life_resume:
+            if checkpoint.restore(path, self, identity, mode):
+                self.vprint("LIFE checkpoint already complete.")
+                return
+        else:
+            if path.exists():
+                raise FileExistsError(f"LIFE checkpoint already exists: {path}")
+            if self._life_scheduling_config is not None:
+                raise ValueError("Checkpointing requires automatic scheduler setup.")
+            self.configure_life_chronological_policy(
+                policy=self.life_scheduler, objective=self.life_objective
+            )
+            checkpoint.save(path, self, identity)
+
+        stop = False
+
+        def request_stop(signum, frame):
+            nonlocal stop
+            stop = True
+
+        previous = signal.signal(signal.SIGINT, request_stop)
+        try:
+            self._run_life_survey(
+                boundary=lambda: checkpoint.save(path, self, identity),
+                stopped=lambda: stop,
+            )
+            if stop:
+                self.vprint(f"LIFE interrupted; checkpoint saved at {path}")
+                raise KeyboardInterrupt
+            checkpoint.save(path, self, identity, complete=True)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
+    def _run_life_survey(self, boundary=None, stopped=None):
         """Execute a detection-only LIFE survey.
 
         Results are stored in the inherited Design Reference Mission
@@ -540,16 +636,23 @@ class LIFESurveySimulation(SurveySimulation):
                 "reference detection mode."
             )
 
+        if self.life_scheduler is not None and self._life_scheduling_config is None:
+            self.configure_life_chronological_policy(
+                policy=self.life_scheduler, objective=self.life_objective
+            )
+
         message = f"OB{TK.OBnumber}: LIFE detection survey beginning."
         self.logger.info(message)
         self.vprint(message)
 
-        sInd = None
+        sInd = self.DRM[-1]["star_ind"] if self.DRM else None
         ObsNum = len(self.DRM)
 
         termination_reason = "Mission resources exhausted."
 
         while not TK.mission_is_over(OS, Obs, det_mode):
+            if stopped is not None and stopped():
+                return
             DRM, next_sInd, det_intTime, waitTime = self.next_target(
                 sInd,
                 det_mode,
@@ -557,6 +660,8 @@ class LIFESurveySimulation(SurveySimulation):
 
             if next_sInd is None:
                 if self.advance_life_mission(det_mode):
+                    if boundary is not None:
+                        boundary()
                     continue
 
                 termination_reason = "No further feasible LIFE observations."
@@ -657,6 +762,9 @@ class LIFESurveySimulation(SurveySimulation):
                         addExoplanetObsTime=False,
                     ):
                         raise RuntimeError("Could not allocate LIFE non-science time.")
+
+            if boundary is not None:
+                boundary()
 
         message = (
             f"LIFE survey ended: {termination_reason} "
@@ -1125,6 +1233,9 @@ class LIFESurveySimulation(SurveySimulation):
 
         options = []
         planning_matrices = []
+
+        if getattr(self.Completeness, "life_workers", 1) > 1:
+            self.Completeness.prepare_ppop_detection_times(TL, range(TL.nStars), mode)
 
         for sInd in range(TL.nStars):
             matrix = self.Completeness.get_ppop_detection_times(
@@ -1907,7 +2018,7 @@ class LIFESurveySimulation(SurveySimulation):
         )
 
         rotation_angles = u.Quantity(
-            config["rotation_angles_deg"],
+            reference_rotation_angles(config),
             u.deg,
         )
 

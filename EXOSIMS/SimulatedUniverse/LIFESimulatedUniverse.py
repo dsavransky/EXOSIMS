@@ -209,7 +209,13 @@ class LIFESimulatedUniverse(SimulatedUniverse):
         total_universes = specs.get("ppop_total_universes")
 
         if isinstance(population, LIFEPlanetPopulation):
-            if str(Path(path).expanduser().resolve()) != population.ppop_catalog:
+            matches_identifier = path == getattr(
+                population, "_ppop_catalog_identifier", None
+            )
+            matches_path = (
+                str(Path(path).expanduser().resolve()) == population.ppop_catalog
+            )
+            if not matches_identifier and not matches_path:
                 raise ValueError(
                     "SimulatedUniverse and PlanetPopulation catalogs disagree."
                 )
@@ -222,6 +228,8 @@ class LIFESimulatedUniverse(SimulatedUniverse):
                     "SimulatedUniverse and PlanetPopulation universe counts disagree."
                 )
 
+            path = population.ppop_catalog
+            total_universes = population.ppop_total_universes
             data = population.get_ppop_universe(uid)
         else:
             data = self.load_ppop_universe(
@@ -363,7 +371,7 @@ class LIFESimulatedUniverse(SimulatedUniverse):
 
         self._outspec["ppop_catalog"] = str(Path(path).expanduser().resolve())
         self._outspec["ppop_universe_id"] = int(uid)
-        self._outspec["ppop_total_universes"] = specs.get("ppop_total_universes")
+        self._outspec["ppop_total_universes"] = total_universes
 
         for name in (
             "Abond",

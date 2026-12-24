@@ -1,5 +1,8 @@
 """LIFE-specific completeness and Monte Carlo detection statistics."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from numbers import Integral
+import os
 from pathlib import Path
 import subprocess
 
@@ -10,6 +13,7 @@ from scipy.interpolate import PchipInterpolator
 from EXOSIMS.Prototypes.Completeness import Completeness
 from EXOSIMS.util.LIFEDetectionCache import LIFEDetectionCache
 from EXOSIMS.util.LIFEDetectionFingerprint import physical_inputs
+from EXOSIMS.util.get_dirs import get_cache_dir
 
 from EXOSIMS.SimulatedUniverse.LIFESimulatedUniverse import (
     planning_orbital_positions,
@@ -33,6 +37,13 @@ class LIFECompleteness(Completeness):
             Minimum completeness threshold.
         cachedir (str or None):
             Optional cache directory; None selects the EXOSIMS default.
+        life_detection_cache_dir (str, bool or None):
+            Persistent detection-time cache directory. None uses the
+            standard EXOSIMS cache directory. False disables persistent
+            caching.
+        life_workers (int or str):
+            Positive thread count or "auto". Parallel cache preparation
+            is enabled for DarwinSIM with persistent caching.
         **specs (dict):
             Configuration passed to the inherited EXOSIMS module.
     """
@@ -44,12 +55,19 @@ class LIFECompleteness(Completeness):
         minComp=0.1,
         cachedir=None,
         life_detection_cache_dir=None,
+        life_workers=1,
         **specs,
     ):
         """Initialize optional persistent LIFE detection-time caching."""
+        self.life_workers = self._resolve_life_workers(life_workers)
+        if life_detection_cache_dir is None:
+            life_detection_cache_dir = (
+                Path(get_cache_dir(cachedir)) / "LIFE" / "detection"
+            )
+
         self._life_detection_cache = (
             None
-            if life_detection_cache_dir is None
+            if life_detection_cache_dir is False
             else LIFEDetectionCache(life_detection_cache_dir)
         )
 
@@ -68,8 +86,9 @@ class LIFECompleteness(Completeness):
             **specs,
         )
 
+        self._outspec["life_workers"] = life_workers
         self._outspec["life_detection_cache_dir"] = (
-            None
+            False
             if self._life_detection_cache is None
             else str(self._life_detection_cache.directory)
         )
@@ -77,6 +96,83 @@ class LIFECompleteness(Completeness):
     # ============================================================
     # Persistent detection cache
     # ============================================================
+
+    @staticmethod
+    def _resolve_life_workers(value):
+        """Resolve a conservative thread count without new dependencies."""
+        if isinstance(value, str) and value == "auto":
+            # Bound concurrent per-star working sets. This is a conservative
+            # CPU-based default, not a measured memory guarantee.
+            return min(4, max(1, (os.cpu_count() or 1) - 1))
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+            raise ValueError('life_workers must be a positive integer or "auto".')
+        return int(value)
+
+    def prepare_ppop_detection_times(self, TL, sInds, mode):
+        """Prepare independent reference matrices using bounded thread batches.
+
+        Cache lookup, publication and statistics remain on the calling thread.
+        Only cold physical calculations run concurrently. Other background
+        models and disabled persistent caching retain the serial path.
+        """
+        workers = getattr(self, "life_workers", 1)
+        cache = getattr(self, "_life_detection_cache", None)
+        if (
+            workers == 1
+            or cache is None
+            or mode.get("LIFE_local_zodi_model") != "darwinsim"
+        ):
+            return
+
+        indices = list(dict.fromkeys(int(index) for index in sInds))
+        if not indices:
+            return
+        n_universes = self.PlanetPopulation.ppop_total_universes
+        stats = self.life_detection_cache_stats
+        workers = min(workers, len(indices))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            for start in range(0, len(indices), workers):
+                pending = []
+                for index in indices[start : start + workers]:
+                    inputs = physical_inputs(self, TL, index, mode)
+                    key = cache.fingerprint(inputs)
+                    if key in self._persistent_detection_times:
+                        continue
+                    try:
+                        matrix = cache.load(inputs, n_universes)
+                    except (OSError, ValueError, KeyError, TypeError, EOFError):
+                        stats["invalid_entries"] += 1
+                        raise
+                    if matrix is None:
+                        pending.append((index, inputs, key))
+                    else:
+                        stats["disk_hits"] += 1
+                        self._persistent_detection_times[key] = u.Quantity(
+                            matrix, u.s, copy=False
+                        )
+                if not pending:
+                    continue
+                # Initialize lazy shared population storage on the caller.
+                self.PlanetPopulation._load_ppop_data()
+                provenance = self._detection_cache_provenance()
+                futures = {
+                    executor.submit(
+                        self._calculate_ppop_detection_times, TL, index, mode
+                    ): (inputs, key)
+                    for index, inputs, key in pending
+                }
+                stats["misses"] += len(futures)
+                for future in as_completed(futures):
+                    inputs, key = futures[future]
+                    matrix = cache.store(
+                        inputs,
+                        future.result().to_value(u.s),
+                        n_universes,
+                        provenance=provenance,
+                    )
+                    self._persistent_detection_times[key] = u.Quantity(
+                        matrix, u.s, copy=False
+                    )
 
     def _detection_cache_provenance(self):
         """Record the repository revision without using it as a cache key."""
@@ -714,6 +810,8 @@ class LIFECompleteness(Completeness):
         ):
             self.clear_ppop_detection_cache()
             self._ppop_detection_cache_scope = scope
+
+        self.prepare_ppop_detection_times(TL, indices, mode)
 
         for index, (sInd, integration_time) in enumerate(zip(indices, seconds)):
             star_id = self.PlanetPopulation.get_ppop_star_id(TL.Name[sInd])

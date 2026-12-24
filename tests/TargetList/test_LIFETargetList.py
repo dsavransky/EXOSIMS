@@ -28,13 +28,84 @@ from EXOSIMS.PlanetPhysicalModel.LIFEPlanetPhysicalModel import (
     LIFEPlanetPhysicalModel,
 )
 from EXOSIMS.Prototypes.TargetList import TargetList
-from EXOSIMS.TargetList.LIFETargetList import LIFETargetList
+from EXOSIMS.TargetList.LIFETargetList import (
+    LIFETargetList,
+    reference_rotation_angles,
+)
 from EXOSIMS.ZodiacalLight.LIFEZodiacalLight import LIFEZodiacalLight
 from tests.TestSupport.LIFE import make_full_life_mission_specs
 
 
 class TestLIFETargetList(unittest.TestCase):
     """Unit tests for LIFE stellar fluxes and physical catalog properties."""
+
+    def test_reference_rotation_samples(self):
+        """Generate the original full rotation exactly; preserve custom angles."""
+        np.testing.assert_array_equal(
+            reference_rotation_angles({"rotation_samples": 360}),
+            np.arange(360, dtype=float),
+        )
+        np.testing.assert_array_equal(
+            reference_rotation_angles({"rotation_samples": 3}),
+            [0.0, 120.0, 240.0],
+        )
+        explicit = [8.0, 42.5, 179.0]
+        self.assertIs(
+            reference_rotation_angles({"rotation_angles_deg": explicit}), explicit
+        )
+        for config in (
+            {},
+            {"rotation_angles_deg": explicit, "rotation_samples": 3},
+            *({"rotation_samples": count} for count in (0, -1, True, 2.5, "360")),
+        ):
+            with self.subTest(config=config):
+                with self.assertRaises(ValueError):
+                    reference_rotation_angles(config)
+
+    def test_preset_target_selection(self):
+        """Preserve catalog order, spelling and independent population IDs."""
+        tl = self.make_list()
+        tl.Name = np.array([" Star B", "Unrelated", "STAR A"])
+        tl._outspec = {}
+        tl.cherryPickStars = None
+
+        def population(identifier, mapping):
+            return SimpleNamespace(
+                _ppop_catalog_identifier=identifier,
+                _ppop_star_names_by_id=mapping,
+                _normalize_star_name=lambda name: "".join(name.split()).casefold(),
+            )
+
+        tl.PlanetPopulation = population("evaluation", {0: "stara", 1: "starb"})
+        tl.Completeness = SimpleNamespace(
+            PlanetPopulation=population("planning", {0: "starb", 1: "stara"})
+        )
+        tl._select_population_targets()
+        self.assertEqual(tl.cherryPickStars, [" Star B", "STAR A"])
+        self.assertEqual(tl._outspec["cherryPickStars"], tl.cherryPickStars)
+
+        tl.cherryPickStars = ["STAR A"]
+        tl._select_population_targets()
+        self.assertEqual(tl.cherryPickStars, ["STAR A"])
+
+        tl.cherryPickStars = None
+        tl.PlanetPopulation._ppop_catalog_identifier = None
+        tl._select_population_targets()
+        self.assertIsNone(tl.cherryPickStars)
+        tl.PlanetPopulation._ppop_catalog_identifier = "evaluation"
+
+        for names, message in (
+            (["STAR A"], "missing preset stars"),
+            (["STAR A", "STAR B", "StarB"], "Duplicate LIFE stellar catalog match"),
+        ):
+            with self.subTest(names=names):
+                tl.Name = np.array(names)
+                with self.assertRaisesRegex(ValueError, message):
+                    tl._select_population_targets()
+
+        tl.Completeness.PlanetPopulation._ppop_star_names_by_id = {0: "stara"}
+        with self.assertRaisesRegex(ValueError, "preset stars disagree"):
+            tl._select_population_targets()
 
     @staticmethod
     def make_list():
@@ -82,6 +153,7 @@ class TestLIFETargetList(unittest.TestCase):
         self.assertEqual(planetary(wavelengths, *empty_population).shape, (0, 2))
 
     def test_target_dependent_baseline(self):
+        """Validate target-dependent nulling baseline selection."""
         tl = self.make_list()
         self.assertIsNone(tl.life_nulling_baseline_for_target(0))
         tl._life_target_baseline_config = {

@@ -84,6 +84,43 @@ class TestLIFEPopulationCatalog(unittest.TestCase):
             self.resolve()
         self.download.assert_not_called()
 
+    def test_bundled_demo_populations(self):
+        """Resolve both actual packaged demo catalogues without network access."""
+        for name in ("LTC4_demo_planning", "LTC4_demo_evaluation"):
+            with self.subTest(preset=name):
+                preset = POPULATION_PRESETS[name]
+                path = preset_catalog_path(name, self.directory)
+                self.assertFalse(path.exists())
+                resolved = resolve_ppop_catalog(name, self.directory)
+                self.assertEqual(resolved, path)
+                self.assertEqual(
+                    hashlib.sha256(resolved.read_bytes()).hexdigest(), preset.sha256
+                )
+                self.assertEqual(resolve_ppop_catalog(name, self.directory), path)
+        self.download.assert_not_called()
+
+    def test_bundled_archive_integrity(self):
+        """Reject corrupt packaged archives before publishing a catalog."""
+        directory = Path(self.directory) / "bundled"
+        directory.mkdir()
+        archive = directory / "test.txt.gz"
+        archive.write_bytes(b"corrupt")
+        POPULATION_PRESETS["test"] = replace(self.preset, url=None)
+        with (
+            patch(
+                "EXOSIMS.util.LIFEPopulationCatalog._BUNDLED_DEMO_DIRECTORY",
+                directory,
+            ),
+            patch.dict(
+                "EXOSIMS.util.LIFEPopulationCatalog._BUNDLED_DEMO_ARCHIVES",
+                {"test": archive.name},
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                self.resolve()
+        self.assertFalse(self.path.exists())
+        self.download.assert_not_called()
+
     def test_custom_path(self):
         path = Path(self.directory) / "custom.txt"
         path.write_bytes(self.raw)

@@ -56,6 +56,16 @@ POPULATION_PRESETS = {
 }
 
 
+# Only the small demonstration catalogues are distributed with EXOSIMS.
+_BUNDLED_DEMO_DIRECTORY = (
+    Path(__file__).resolve().parents[1] / "PlanetPopulation" / "LTC4_demo"
+)
+_BUNDLED_DEMO_ARCHIVES = {
+    "LTC4_demo_planning": "planning_population.txt.gz",
+    "LTC4_demo_evaluation": "evaluation_population.txt.gz",
+}
+
+
 def get_population_preset(catalog):
     """Return registered metadata or None for a custom path."""
     return POPULATION_PRESETS.get(catalog) if isinstance(catalog, str) else None
@@ -107,6 +117,13 @@ def resolve_ppop_catalog(catalog, downloadsdir=None):
         return path
 
     archive = path.with_suffix(".txt.gz")
+    # Prefer a verified user-supplied archive; otherwise use packaged demo
+    # data. Reference presets remain external and custom paths are unchanged.
+    bundled_name = _BUNDLED_DEMO_ARCHIVES.get(catalog)
+    if not archive.is_file() and bundled_name is not None:
+        bundled = _BUNDLED_DEMO_DIRECTORY / bundled_name
+        if bundled.is_file():
+            archive = bundled
     if not archive.is_file() and preset.url is None:
         raise FileNotFoundError(
             f"No approved download URL for {catalog}. "

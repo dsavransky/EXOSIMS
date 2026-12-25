@@ -1446,6 +1446,9 @@ class TestLIFESurveySimulation(unittest.TestCase):
     def _make_life_mission_loop(self):
         """Construct a mission loop with real time allocation."""
         survey, mode = self._make_life_scheduler()
+        survey.life_checkpoint_dir = None
+        survey.life_scheduler = None
+        survey._life_scheduling_config = None
 
         survey.TargetList.Name = np.array(["STAR_A", "STAR_B", "STAR_C", "STAR_D"])
 

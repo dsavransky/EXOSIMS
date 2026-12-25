@@ -24,3 +24,11 @@ EXOSIMS.TargetList.KnownRVPlanetsTargetList module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.TargetList.LIFETargetList module
+----------------------------------------
+
+.. automodule:: EXOSIMS.TargetList.LIFETargetList
+   :members:
+   :undoc-members:
+   :show-inheritance:

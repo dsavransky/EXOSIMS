@@ -556,4 +556,10 @@ When IACbool=false, subtypecompleteness module computation of completeness is us
 .. note::
     Note that IAC relies upon the quasi-Lambert phase function [Agol2007]_. This assumption is implicitly made when using IAC.
 
+Mission-specific examples
+=========================
 
+.. toctree::
+   :maxdepth: 1
+
+   life

@@ -56,3 +56,11 @@ EXOSIMS.SimulatedUniverse.SolarSystemUniverse module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.SimulatedUniverse.LIFESimulatedUniverse module
+------------------------------------------------------
+
+.. automodule:: EXOSIMS.SimulatedUniverse.LIFESimulatedUniverse
+   :members:
+   :undoc-members:
+   :show-inheritance:

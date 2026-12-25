@@ -64,30 +64,6 @@ class LIFESimulatedUniverse(SimulatedUniverse):
             Configuration passed to the inherited EXOSIMS module.
 
     Attributes:
-        plan2star (numpy.ndarray):
-            TargetList index of each planet host.
-        nPlans (int):
-            Number of planets.
-        sInds (numpy.ndarray):
-            Unique host star indices.
-        a (astropy.units.Quantity):
-            Semi-major axes.
-        e (numpy.ndarray):
-            Eccentricities.
-        I (astropy.units.Quantity):
-            Inclinations.
-        O (astropy.units.Quantity):
-            Ascending-node longitudes.
-        w (astropy.units.Quantity):
-            Arguments of periapsis.
-        Rp (astropy.units.Quantity):
-            Planet radii.
-        Mp (astropy.units.Quantity):
-            Planet masses.
-        p (numpy.ndarray):
-            Visible geometric albedos.
-        nEZ (numpy.ndarray):
-            Exozodiacal dust levels in zodis.
         Abond (numpy.ndarray):
             Bond albedos.
         AgeomMIR (numpy.ndarray):
@@ -104,32 +80,24 @@ class LIFESimulatedUniverse(SimulatedUniverse):
             Original host indices.
         ppop_star_name (numpy.ndarray):
             Original host names.
-        phiIndex (numpy.ndarray):
-            Empty phase-function index array.
-        M0 (astropy.units.Quantity):
-            Initial mean anomalies.
         AU_div_day (astropy.units.UnitBase):
             Velocity unit.
         AU3_div_day2 (astropy.units.UnitBase):
             Gravitational-parameter unit.
         mu_AU3_div_day2 (numpy.ndarray):
             Numerical gravitational parameters in AU3/day2.
-        r (astropy.units.Quantity):
-            Planet position vectors.
-        v (astropy.units.Quantity):
-            Planet velocity vectors.
-        d (astropy.units.Quantity):
-            Planet-star distances.
-        s (astropy.units.Quantity):
-            Projected physical separations.
-        WA (astropy.units.Quantity):
-            Angular working separations.
         planet_sky_positions (astropy.units.Quantity):
             Two-dimensional sky offsets in radians.
-        dMag (numpy.ndarray):
-            Unavailable reflected-light contrasts, initialized to NaN.
-        phi (numpy.ndarray):
-            Unavailable reflected-light phase functions, initialized to NaN.
+
+    Notes:
+        Inherited attributes follow the
+        :class:`~EXOSIMS.Prototypes.SimulatedUniverse.SimulatedUniverse`
+        interface. Planetary properties are loaded from the fixed P-Pop
+        realization rather than sampled independently.
+
+        The reflected-light quantities ``dMag`` and ``phi`` are
+        initialized to NaN, and ``phiIndex`` is empty. The inherited
+        geometric albedo ``p`` denotes visible-light geometric albedo.
     """
 
     _modtype = "SimulatedUniverse"

@@ -32,6 +32,9 @@ class TestPlanetPopulation(unittest.TestCase):
             EXOSIMS.Prototypes.PlanetPopulation.PlanetPopulation, "_modtype"
         )
         pkg = EXOSIMS.PlanetPopulation
+        # Catalog-backed populations are covered by dedicated tests.
+        whitelist = ["LIFEPlanetPopulation"]
+
         self.allmods = [get_module(modtype)]
         for loader, module_name, is_pkg in pkgutil.walk_packages(
             pkg.__path__, pkg.__name__ + "."
@@ -41,6 +44,8 @@ class TestPlanetPopulation(unittest.TestCase):
                 self.assertTrue(
                     mod._modtype is modtype, "_modtype mismatch for %s" % mod.__name__
                 )
+                if mod.__name__ in whitelist:
+                    continue
                 self.allmods.append(mod)
 
     def tearDown(self):

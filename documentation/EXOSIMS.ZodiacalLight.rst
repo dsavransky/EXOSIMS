@@ -24,3 +24,11 @@ EXOSIMS.ZodiacalLight.Stark module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.ZodiacalLight.LIFEZodiacalLight module
+----------------------------------------------
+
+.. automodule:: EXOSIMS.ZodiacalLight.LIFEZodiacalLight
+   :members:
+   :undoc-members:
+   :show-inheritance:

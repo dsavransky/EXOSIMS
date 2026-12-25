@@ -96,3 +96,11 @@ EXOSIMS.StarCatalog.plandbcat module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.StarCatalog.LIFEStarCatalog module
+------------------------------------------
+
+.. automodule:: EXOSIMS.StarCatalog.LIFEStarCatalog
+   :members:
+   :undoc-members:
+   :show-inheritance:

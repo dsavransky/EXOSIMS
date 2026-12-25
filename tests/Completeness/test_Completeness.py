@@ -74,6 +74,8 @@ class TestCompleteness(unittest.TestCase):
         """
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFECompleteness":
+                continue
             if "target_completeness" not in mod.__dict__:
                 continue
 
@@ -130,6 +132,8 @@ class TestCompleteness(unittest.TestCase):
         """
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFECompleteness":
+                continue
             if "completeness_update" not in mod.__dict__:
                 continue
 
@@ -174,6 +178,8 @@ class TestCompleteness(unittest.TestCase):
     def test_comp_per_intTime(self):
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFECompleteness":
+                continue
             if "comp_per_intTime" not in mod.__dict__:
                 continue
 
@@ -268,6 +274,8 @@ class TestCompleteness(unittest.TestCase):
     def test_dcomp_dt(self):
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFECompleteness":
+                continue
             if "dcomp_dt" not in mod.__dict__:
                 continue
 

@@ -40,3 +40,11 @@ EXOSIMS.PlanetPhysicalModel.FortneyMarleyCahoyMix1 module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.PlanetPhysicalModel.LIFEPlanetPhysicalModel module
+----------------------------------------------------------
+
+.. automodule:: EXOSIMS.PlanetPhysicalModel.LIFEPlanetPhysicalModel
+   :members:
+   :undoc-members:
+   :show-inheritance:

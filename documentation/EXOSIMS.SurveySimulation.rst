@@ -120,3 +120,11 @@ EXOSIMS.SurveySimulation.tieredScheduler\_DD module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.SurveySimulation.LIFESurveySimulation module
+----------------------------------------------------
+
+.. automodule:: EXOSIMS.SurveySimulation.LIFESurveySimulation
+   :members:
+   :undoc-members:
+   :show-inheritance:

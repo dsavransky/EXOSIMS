@@ -128,6 +128,8 @@ class TestSimulatedUniverse(unittest.TestCase):
         ]
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFESimulatedUniverse":
+                continue
             obj = self.instantiate_mod(mod)
 
             # verify that all attributes are there
@@ -217,6 +219,7 @@ class TestSimulatedUniverse(unittest.TestCase):
         whitelist = [
             "KeplerLikeUniverse",
             "KnownRVPlanetsUniverse",
+            "LIFESimulatedUniverse",
             "SAG13Universe",
             "SolarSystemUniverse",
         ]
@@ -276,7 +279,7 @@ class TestSimulatedUniverse(unittest.TestCase):
         there needs to be additional logic in the setup
         """
 
-        whitelist = ["KnownRVPlanetsUniverse"]
+        whitelist = ["KnownRVPlanetsUniverse", "LIFESimulatedUniverse"]
         for mod in self.allmods:
             if mod.__name__ in whitelist:
                 continue

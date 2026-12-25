@@ -232,3 +232,90 @@ EXOSIMS.util.waypoint module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.util.LIFECheckpoint module
+----------------------------------
+
+.. automodule:: EXOSIMS.util.LIFECheckpoint
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+EXOSIMS.util.LIFEDetectionCache module
+--------------------------------------
+
+.. automodule:: EXOSIMS.util.LIFEDetectionCache
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: TemporalWindow, TemporalStar, LIFEDetectionCache
+
+.. autoclass:: EXOSIMS.util.LIFEDetectionCache.LIFEDetectionCache
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: SCHEMA_VERSION
+
+.. autoclass:: EXOSIMS.util.LIFEDetectionCache.TemporalWindow
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: times, rates
+
+.. autoclass:: EXOSIMS.util.LIFEDetectionCache.TemporalStar
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: star_index, ppop_star_id, name, universe_ids, offsets, owner_ids, planet_slots, windows
+
+EXOSIMS.util.LIFEDetectionFingerprint module
+--------------------------------------------
+
+.. automodule:: EXOSIMS.util.LIFEDetectionFingerprint
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+EXOSIMS.util.LIFELiveTemporalPlanning module
+--------------------------------------------
+
+.. automodule:: EXOSIMS.util.LIFELiveTemporalPlanning
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+EXOSIMS.util.LIFEPopulationCatalog module
+-----------------------------------------
+
+.. automodule:: EXOSIMS.util.LIFEPopulationCatalog
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: PopulationPreset
+
+.. autoclass:: EXOSIMS.util.LIFEPopulationCatalog.PopulationPreset
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: total_universes, nstars, planet_count, sha256, gzip_sha256, url
+
+EXOSIMS.util.LIFEScheduling module
+----------------------------------
+
+.. automodule:: EXOSIMS.util.LIFEScheduling
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: Visit, LiveTemporalStar
+
+.. autoclass:: EXOSIMS.util.LIFEScheduling.Visit
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: star, departure, start, end, exposure
+
+.. autoclass:: EXOSIMS.util.LIFEScheduling.LiveTemporalStar
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: windows

@@ -34,7 +34,17 @@ TIME_FIELDS = ("currentTimeNorm", "currentTimeAbs", "exoplanetObsTime", "OBnumbe
 
 
 def fingerprint(survey, specs):
-    """Fingerprint the input configuration, catalogs and installed Python code."""
+    """Fingerprint the input configuration, catalogs and installed Python code.
+
+    Args:
+        survey (LIFESurveySimulation):
+            Initialized survey whose physical inputs define checkpoint
+            compatibility.
+        specs (dict): Mission configuration used for checkpoint identity.
+
+    Returns:
+        str: SHA-256 digest of the checkpoint inputs.
+    """
     digest = hashlib.sha256()
     digest.update(json.dumps(specs, sort_keys=True, default=str).encode())
     for population in (
@@ -83,7 +93,15 @@ def fingerprint(survey, specs):
 
 
 def save(path, survey, identity, complete=False):
-    """Publish a complete observation-boundary snapshot atomically."""
+    """Publish a complete observation-boundary snapshot atomically.
+
+    Args:
+        path (pathlib.Path): Destination checkpoint file.
+        survey (LIFESurveySimulation): Survey at an observation boundary.
+        identity (str): Expected checkpoint compatibility fingerprint.
+        complete (bool, optional):
+            Whether the mission has completed. Defaults to False.
+    """
     config = survey._life_scheduling_config
     state = {
         "version": 1,
@@ -117,7 +135,19 @@ def save(path, survey, identity, complete=False):
 
 
 def restore(path, survey, identity, mode):
-    """Restore a trusted local snapshot; never load untrusted pickle files."""
+    """Restore a trusted local snapshot; never load untrusted pickle files.
+
+    Args:
+        path (pathlib.Path): Trusted local checkpoint file.
+        survey (LIFESurveySimulation): Fresh survey receiving the saved state.
+        identity (str): Expected checkpoint compatibility fingerprint.
+        mode (dict):
+            Initialized observing mode to restore into the scheduler
+            configuration.
+
+    Returns:
+        bool: Whether the saved mission was already complete.
+    """
     with path.open("rb") as stream:
         state = pickle.load(stream)
     if state["version"] != 1 or state["identity"] != identity:

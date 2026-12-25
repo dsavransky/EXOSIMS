@@ -36,6 +36,20 @@ def mission_reward(counts, objective="E", covered=None):
 
     E counts additional planets on previously unvisited targets.
     P counts only newly covered universes.
+
+    Args:
+        counts (array-like): Detected-planet counts for aligned planning universes.
+        objective (str, optional):
+            Expected yield (E) or at-least-one probability (P). Defaults to
+            E.
+        covered (array-like or None, optional):
+            Boolean mask of universes already covered; used for marginal P.
+            Defaults to None.
+
+    Returns:
+        float:
+            Mean planet count or mission-wide probability (marginal when covered is
+            given).
     """
     counts = np.asarray(counts)
 
@@ -68,7 +82,17 @@ def mission_reward(counts, objective="E", covered=None):
 
 
 def _joint_probability_inputs(t, thresholds):
-    """Validate integration times and aligned universe thresholds."""
+    """Validate integration times and aligned universe thresholds.
+
+    Args:
+        t (array-like): Science integration times.
+        thresholds (array-like):
+            Aligned target-by-universe first-detection thresholds in the
+            same units.
+
+    Returns:
+        tuple: Validated integration times and threshold arrays.
+    """
     t = np.asarray(t, dtype=float)
     thresholds = np.asarray(thresholds, dtype=float)
 
@@ -94,6 +118,15 @@ def exact_joint_probability(t, thresholds):
 
     Thresholds have shape (n_targets, n_universes) and contain
     the earliest detection time in each target-universe pair.
+
+    Args:
+        t (array-like): Science integration times per target.
+        thresholds (array-like):
+            Aligned first-detection times for each target and universe, in
+            the same units.
+
+    Returns:
+        float: Empirical probability that at least one target detects a planet.
     """
     t, thresholds = _joint_probability_inputs(t, thresholds)
 
@@ -119,13 +152,20 @@ def smooth_joint_probability(t, thresholds, width):
     survival indicators approximates the exact logical union.
     It is not a physical independence assumption.
 
-    Returns:
-        probability: scalar smooth mission-wide probability.
-        gradient: derivative with respect to each exposure.
-        losses: probability reduction from removing each target.
-
     Prefix and suffix products avoid division by zero when
     individual detection indicators reach unity.
+
+    Args:
+        t (array-like): Science integration times per target.
+        thresholds (array-like):
+            Aligned first-detection thresholds in the same time unit.
+        width (float): Positive smoothing width in the same time unit.
+
+    Returns:
+        tuple:
+            Smooth mission-wide probability (float), exposure gradient
+            (numpy.ndarray), and probability losses upon removal of each target
+            (numpy.ndarray).
     """
     t, thresholds = _joint_probability_inputs(t, thresholds)
 
@@ -223,6 +263,14 @@ def windows_from_keepout(grid, visible, margin=2e-9):
     Default margin is in days, matching the native scheduler's 1e-9 d
     boundary guard. For other units convert the margin explicitly.
     A single visible sample cannot establish a positive-duration window.
+
+    Args:
+        grid (array-like): Sampled mission epochs, normally in days.
+        visible (array-like): Target-by-epoch Boolean visibility map.
+        margin (float, optional): Boundary guard in grid units. Defaults to 2e-9.
+
+    Returns:
+        list: Per-target arrays of conservative closed visibility intervals.
     """
     grid = np.asarray(grid, dtype=float)
     visible = np.asarray(visible)
@@ -259,7 +307,18 @@ WINDOWED_POLICIES = (
 
 
 def window_caps(windows, budget, overhead, multiplier, cutoff):
-    """Individual science exposure caps, including all future windows."""
+    """Individual science exposure caps, including all future windows.
+
+    Args:
+        windows (sequence): Per-target visibility intervals in days.
+        budget (float): Total mission budget in days.
+        overhead (float): Overhead charged per observation in days.
+        multiplier (float): Dimensionless allocated-time multiplier.
+        cutoff (float): Maximum science exposure per visit in days.
+
+    Returns:
+        numpy.ndarray: Maximum feasible individual science exposures in days.
+    """
     return np.array(
         [
             max(
@@ -279,7 +338,21 @@ def window_caps(windows, budget, overhead, multiplier, cutoff):
 
 
 def pack_window_order(t, order, windows, budget, overhead, multiplier, *, now=0.0):
-    """Earliest feasible witness for a fixed order; None if infeasible."""
+    """Earliest feasible witness for a fixed order; None if infeasible.
+
+    Args:
+        t (array-like): Per-target science exposures in days.
+        order (sequence): Fixed chronological target order.
+        windows (sequence): Per-target visibility intervals in days.
+        budget (float): Total mission budget in days.
+        overhead (float): Overhead charged per observation in days.
+        multiplier (float): Dimensionless allocated-time multiplier.
+        now (float, optional): Earliest departure epoch in days. Defaults to 0.
+
+    Returns:
+        tuple or None:
+            Chronological Visit records, or None if the order is infeasible.
+    """
     visits = []
     for i in order:
         if t[i] <= 0:
@@ -309,6 +382,16 @@ def window_order(t, windows, budget, overhead, multiplier):
 
     No exposure is chosen using aHGS. If all insertions fail, report failure
     to the parent algorithm, which decides which target to sacrifice.
+
+    Args:
+        t (array-like): Per-target science exposures in days.
+        windows (sequence): Per-target visibility intervals in days.
+        budget (float): Total mission budget in days.
+        overhead (float): Overhead charged per observation in days.
+        multiplier (float): Dimensionless allocated-time multiplier.
+
+    Returns:
+        list or None: Feasible target order, or None if insertion fails.
     """
     active = np.flatnonzero(t > 0)
 
@@ -342,7 +425,20 @@ def window_order(t, windows, budget, overhead, multiplier):
 
 
 def ordered_window_caps(t, order, windows, budget, overhead, multiplier, cutoff):
-    """Maximum extension per active visit with every other exposure fixed."""
+    """Maximum extension per active visit with every other exposure fixed.
+
+    Args:
+        t (numpy.ndarray): Per-target science exposures in days.
+        order (sequence): Current feasible chronological target order.
+        windows (sequence): Per-target visibility intervals in days.
+        budget (float): Total mission budget in days.
+        overhead (float): Overhead charged per observation in days.
+        multiplier (float): Dimensionless allocated-time multiplier.
+        cutoff (float): Maximum science exposure per visit in days.
+
+    Returns:
+        numpy.ndarray: Per-target exposure caps with other visits fixed.
+    """
     order = [i for i in order if t[i] > 0]
     visits = pack_window_order(t, order, windows, budget, overhead, multiplier)
     if visits is None:
@@ -454,7 +550,18 @@ def recovery_future_actions(self, now, visited, *, objective=None):
 
 
 def static_probability_actions(self, now, visited):
-    """Search allocated and recovery exposures in objective order."""
+    """Search allocated and recovery exposures in objective order.
+
+    Args:
+        self (LIFESurveySimulation): Initialized survey and planning configuration.
+        now (float): Current mission epoch in days.
+        visited (set): Previously observed target indices.
+
+    Returns:
+        tuple:
+            Earliest feasible epoch or None, candidate actions, and whether
+            recovery was used.
+    """
     config = self._life_scheduling_config
 
     epoch, actions = self._life_future_actions(
@@ -500,7 +607,15 @@ def static_probability_actions(self, now, visited):
 
 
 def next_windowed_visit(config, visited):
-    """Return the next reserved visit, respecting repeated visit order."""
+    """Return the next reserved visit, respecting repeated visit order.
+
+    Args:
+        config (dict): Planning configuration containing reserved visits.
+        visited (set): Previously observed target indices.
+
+    Returns:
+        Visit or None: Next reserved chronological visit, or None when exhausted.
+    """
     if "visit_cursor" in config:
         cursor = config["visit_cursor"]
         visits = config["windowed_visits"]
@@ -544,7 +659,11 @@ class LiveTemporalStar:
 
     @property
     def windows(self):
-        """Return interpolated rate windows, evaluating them on first use."""
+        """Return interpolated rate windows, evaluating them on first use.
+
+        Returns:
+            tuple: Evaluated temporal rate windows, cached for subsequent calls.
+        """
         if self._rates is None:
             result = []
             for lo, hi in self._windows:
@@ -607,6 +726,26 @@ def allocate_windowed_greedy(
     heuristic, not a complete feasibility solver over arbitrary permutations.
     Inactive targets charge overhead once. P uses aligned universe coverage,
     with E fallback only when no feasible positive marginal P remains.
+
+    Args:
+        matrices (sequence):
+            Per-target universe-by-planet detection-time matrices in days.
+        windows (sequence): Per-target visibility intervals in days.
+        budget (float): Total mission budget in days.
+        objective (str, optional): E or P. Defaults to E.
+        overhead (float, optional): Overhead per visit in days. Defaults to 0.
+        multiplier (float, optional):
+            Dimensionless allocated-time multiplier. Defaults to 1.
+        cutoff (float, optional):
+            Maximum science exposure per visit in days. Defaults to
+            infinity.
+        star_ids (array-like or None, optional):
+            Unique target identifiers for deterministic ordering. Defaults
+            to sequential indices.
+
+    Returns:
+        tuple:
+            Per-target science allocation in days and chronological Visit records.
     """
     matrices = tuple(np.asarray(m, dtype=float) for m in matrices)
     windows = tuple(np.asarray(w, dtype=float).reshape(-1, 2) for w in windows)
@@ -1116,6 +1255,27 @@ def allocate_ayo(
     exposures when no further probability gain is feasible.
     The best exact allocation is retained. Keepout and chronological
     scheduling are handled separately.
+
+    Args:
+        curves (sequence):
+            Per-target PCHIP reward interpolators with exposure in seconds.
+        options (sequence):
+            Aligned exact threshold times in days, cumulative rewards, and
+            efficiencies.
+        budget (float): Total mission budget in days.
+        overhead (float): Overhead per active target in days.
+        multiplier (float): Dimensionless allocated-time multiplier.
+        objective (str, optional): E or P. Defaults to E.
+        thresholds (numpy.ndarray or None, optional):
+            Aligned first-detection times in days for P. Defaults to None.
+        windows (sequence or None, optional):
+            Per-target visibility windows in days; None selects static
+            allocation. Defaults to None.
+
+    Returns:
+        numpy.ndarray or tuple:
+            Science allocation in days; when windows are provided, also the
+            chronological visit witness.
     """
     n = len(curves)
 
@@ -1798,6 +1958,13 @@ def life_fixed_epsilon_times(curves, epsilon):
     among stationary points and knots; an interior maximum has C'(t)=epsilon.
     Ties choose the shortest time. This is the LIFE-specific replacement for
     the coronagraph analytic inversion, not an additional optimizer stage.
+
+    Args:
+        curves (sequence): Per-target PCHIP reward interpolators in seconds.
+        epsilon (float): Common reward gradient in reward per day.
+
+    Returns:
+        numpy.ndarray: Selected science exposures in days.
     """
     if not np.isfinite(epsilon) or epsilon < 0:
         raise ValueError("Epsilon must be finite and nonnegative.")
@@ -1822,6 +1989,29 @@ def initialize_life_slsqp(
     The default total initialization budget is 300 seconds. An individual
     CBC solve receives at most the remaining budget. P=1 is an exact upper
     bound, so no additional seed search is required after it is attained.
+
+    Args:
+        self (LIFESurveySimulation):
+            Initialized survey providing the planning population and
+            mission resources.
+        budget (astropy.units.Quantity): Total available mission observing time.
+        mode (dict): Detection observing mode.
+        n_bins (int, optional):
+            Number of completeness interpolation intervals. Defaults to
+            400.
+        objective (str, optional): E or P. Defaults to E.
+        thresholds (numpy.ndarray or None, optional):
+            Aligned target-by-universe first-detection times in days for P.
+            Defaults to None.
+        window_config (tuple or None, optional):
+            Visibility intervals, detection matrices, budget, overhead,
+            multiplier and cutoff in days except multiplier. Defaults to
+            None.
+
+    Returns:
+        astropy.units.Quantity:
+            Selected initial science exposures in days, using fixed-time or
+            common-epsilon BILP seeds.
     """
     started = perf_counter()
     cpu_started = process_time()
@@ -1868,6 +2058,27 @@ def _initialize_life_slsqp_bounded(
     than the coronagraph count-rate formula. For P the inversion uses marginal
     target probability curves; BILP and seed ranking use exact joint coverage.
     The bounded search is heuristic for empirical, possibly non-unimodal data.
+
+    Args:
+        self (LIFESurveySimulation):
+            Initialized survey providing the planning population and
+            mission resources.
+        budget (astropy.units.Quantity): Total available mission observing time.
+        mode (dict): Detection observing mode.
+        n_bins (int, optional):
+            Number of completeness interpolation intervals. Defaults to
+            400.
+        objective (str, optional): E or P. Defaults to E.
+        thresholds (numpy.ndarray or None, optional):
+            Aligned target-by-universe first-detection times in days for P.
+            Defaults to None.
+        window_config (tuple or None, optional):
+            Visibility intervals, detection matrices, budget, overhead,
+            multiplier and cutoff in days except multiplier. Defaults to
+            None.
+
+    Returns:
+        astropy.units.Quantity: Selected feasible seed science exposures in days.
     """
     if not isinstance(n_bins, (int, np.integer)) or n_bins < 2:
         raise ValueError("Invalid LIFE completeness resolution.")
@@ -2042,7 +2253,18 @@ def _initialize_life_slsqp_bounded(
 
 
 def accept_saturated_probability_secondary(primary, candidate, matrices, thresholds):
-    """Accept a secondary E allocation only after exact P saturation."""
+    """Accept a secondary E allocation only after exact P saturation.
+
+    Args:
+        primary (numpy.ndarray): Current P-optimal science allocation in days.
+        candidate (numpy.ndarray): Proposed secondary E allocation in days.
+        matrices (sequence):
+            Per-target universe-by-planet detection-time matrices in days.
+        thresholds (numpy.ndarray): Aligned first-detection thresholds in days.
+
+    Returns:
+        bool: Whether the proposal preserves saturated P and improves E.
+    """
     p0, e0 = exact_window_score(primary, matrices, "P", thresholds)
     p1, e1 = exact_window_score(candidate, matrices, "P", thresholds)
     return bool(p0 == 1.0 and p1 >= p0 and e1 > e0)
@@ -2062,6 +2284,22 @@ def repair_window_seed(
     """Clip individual exposures and sacrifice inefficient selected targets.
 
     Used only to construct a feasible SLSQP seed, not to optimize its times.
+
+    Args:
+        t (array-like): Initial per-target science exposures in days.
+        matrices (sequence):
+            Per-target universe-by-planet detection-time matrices in days.
+        windows (sequence): Per-target visibility intervals in days.
+        budget (float): Total mission budget in days.
+        overhead (float): Overhead charged per observation in days.
+        multiplier (float): Dimensionless allocated-time multiplier.
+        cutoff (float): Maximum individual science exposure in days.
+        objective (str): E or P.
+        thresholds (numpy.ndarray or None, optional):
+            Aligned first-detection times in days for P. Defaults to None.
+
+    Returns:
+        tuple: Feasible science allocation in days and chronological target order.
     """
     t = np.minimum(
         np.asarray(t, dtype=float),
@@ -2114,6 +2352,28 @@ def refine_windowed_slsqp(
     A solve may change all science exposures and starts simultaneously.
     No aHGS allocation is used. Fixed windows/active set are an explicit
     heuristic restriction. Exact-score guard retains a feasible incumbent.
+
+    Args:
+        initial (array-like): Feasible initial science exposures in days.
+        order (sequence): Reserved chronological target order.
+        matrices (sequence):
+            Per-target universe-by-planet detection-time matrices in days.
+        curves (sequence):
+            PCHIP expected-count interpolators with exposures in seconds.
+        windows (sequence): Per-target visibility intervals in days.
+        budget (float): Total mission budget in days.
+        overhead (float): Overhead charged per observation in days.
+        multiplier (float): Dimensionless allocated-time multiplier.
+        cutoff (float): Maximum science exposure per visit in days.
+        objective (str, optional): E or P. Defaults to E.
+        thresholds (numpy.ndarray or None, optional):
+            Aligned first-detection thresholds in days for P. Defaults to
+            None.
+
+    Returns:
+        tuple:
+            Refined science allocation in days, chronological Visit records, and
+            solver diagnostics.
     """
     t = np.asarray(initial, dtype=float).copy()
     visits = pack_window_order(t, order, windows, budget, overhead, multiplier)
@@ -2378,7 +2638,18 @@ def plan_windowed_slsqp(self, config, windows, n_bins):
 
 
 def linearj_joint_probability_choice(candidates, masks, covered, first_visit, rng):
-    """Select a LinearJ target using joint mission probability."""
+    """Select a LinearJ target using joint mission probability.
+
+    Args:
+        candidates (array-like): Feasible target indices.
+        masks (array-like): Candidate-by-universe Boolean detection masks.
+        covered (array-like): Boolean mask of universes already covered.
+        first_visit (bool): Whether this is the first observation.
+        rng (numpy.random.Generator): Seeded generator for tie breaking.
+
+    Returns:
+        int: Selected target index.
+    """
     candidates = np.asarray(candidates, dtype=int)
     masks = np.asarray(masks, dtype=bool)
     covered = np.asarray(covered, dtype=bool)
@@ -2424,6 +2695,20 @@ def _linearj_reference_cost_choice(candidates, old, counts, reward, epoch, budge
     No slew; omit common normalization of [1,1,1,1,2,1].
     E rewards must already be scaled to [0,1], like P completeness.
     Includes the previous star as the adjacency origin as upstream does.
+
+    Args:
+        candidates (array-like): Feasible target indices.
+        old (int or None):
+            Previous target index, or None before the first observation.
+        counts (numpy.ndarray): Per-target visit counts.
+        reward (numpy.ndarray):
+            Per-target reward normalized to the interval zero to one.
+        epoch (float): Current departure epoch in days.
+        budget (float): Total mission budget in days.
+        rng (numpy.random.Generator): Seeded generator for tie breaking.
+
+    Returns:
+        int: Selected target index.
     """
     candidates = np.asarray(candidates, dtype=int)
     if not candidates.size:
@@ -2464,6 +2749,23 @@ def allocate_linearj_flexible(
     Retain the R037 flexible-window allocation principle.
     E uses expected planet counts. P uses joint mission-wide
     coverage of aligned planning universes. No revisits.
+
+    Args:
+        reference (array-like): Independent reference science exposures in days.
+        windows (sequence): Per-target visibility intervals in days.
+        matrices (sequence):
+            Per-target universe-by-planet detection-time matrices in days.
+        budget (float): Total mission budget in days.
+        overhead (float): Overhead per observation in days.
+        multiplier (float): Dimensionless allocated-time multiplier.
+        cutoff (float): Maximum science exposure in days.
+        objective (str, optional): E or P. Defaults to E.
+        seed (int, optional): Random seed for initial tie breaking. Defaults to 42.
+
+    Returns:
+        tuple:
+            Effective exposure-to-reference ratio, chronological Visit records,
+            per-visit diagnostics, and per-target science allocation in days.
     """
 
     reference = np.asarray(reference, dtype=float)

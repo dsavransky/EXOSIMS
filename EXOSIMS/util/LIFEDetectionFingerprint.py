@@ -18,7 +18,14 @@ from EXOSIMS.util.LIFEDetectionCache import LIFEDetectionCache
 
 
 def canonical(value):
-    """Convert physical inputs into deterministic JSON-compatible values."""
+    """Convert physical inputs into deterministic JSON-compatible values.
+
+    Args:
+        value (object): Supported scalar, sequence, mapping, array, or quantity.
+
+    Returns:
+        object: Canonical JSON-compatible representation, including quantity units.
+    """
     if isinstance(value, u.Quantity):
         return {
             "unit": str(value.unit),
@@ -51,7 +58,14 @@ def canonical(value):
 
 @lru_cache(maxsize=None)
 def source_hash(cls):
-    """Hash implementation source once per Python process."""
+    """Hash implementation source once per Python process.
+
+    Args:
+        cls (type): Implementation class whose source file is hashed.
+
+    Returns:
+        str: SHA-256 digest of the implementation source.
+    """
     path = inspect.getsourcefile(cls)
 
     if path is None:
@@ -61,7 +75,16 @@ def source_hash(cls):
 
 
 def implementation_hashes(*classes):
-    """Include relevant implementations and inherited code."""
+    """Include relevant implementations and inherited code.
+
+    Args:
+        *classes (type):
+            Implementation classes whose EXOSIMS inheritance chains are
+            included.
+
+    Returns:
+        dict: Qualified class names and corresponding source hashes.
+    """
     result = {}
 
     for cls in classes:
@@ -76,7 +99,18 @@ def implementation_hashes(*classes):
 
 
 def physical_inputs(comp, tl, sInd, mode):
-    """Identify the fixed-reference physical detection calculation."""
+    """Identify the fixed-reference physical detection calculation.
+
+    Args:
+        comp (LIFECompleteness): Planning completeness module.
+        tl (LIFETargetList):
+            Target list providing the stellar and optical properties.
+        sInd (int): Target index.
+        mode (dict): Detection observing mode.
+
+    Returns:
+        dict: Canonical physical inputs for a reference detection-time calculation.
+    """
     pop = comp.PlanetPopulation
     osys = tl.OpticalSystem
     zodi = tl.ZodiacalLight

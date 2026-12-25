@@ -12,6 +12,17 @@ class LIFESurveyEnsemble(SurveyEnsemble):
     The EXOSIMS ensemble result format is retained.
     Universe identifiers are stored separately so that missions
     without observation records remain identifiable.
+
+    Args:
+        cachedir (str or None, optional):
+            Cache directory passed to the prototype; None uses the EXOSIMS
+            default. Defaults to None.
+        **specs (dict): Configuration passed to the inherited EXOSIMS module.
+
+    Attributes:
+        ppop_universe_ids (list):
+            Universe identifiers for completed runs, in result order;
+            initialized when an ensemble starts.
     """
 
     def run_ensemble(

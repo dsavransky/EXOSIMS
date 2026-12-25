@@ -13,7 +13,30 @@ from EXOSIMS.util.get_dirs import get_downloads_dir
 
 @dataclass(frozen=True)
 class PopulationPreset:
-    """Pinned population metadata and optional approved download URL."""
+    """Pinned population metadata and optional approved download URL.
+
+    Args:
+        total_universes (int):
+            Number of generated universes, including empty systems.
+        nstars (int): Number of generating target stars.
+        planet_count (int): Number of planet catalog rows.
+        sha256 (str): SHA-256 checksum of the uncompressed catalog.
+        gzip_sha256 (str): SHA-256 checksum of the compressed catalog.
+        url (str or None, optional):
+            Approved download URL, or None when no automatic download is
+            available. Defaults to None.
+
+    Attributes:
+        total_universes (int):
+            Number of generated universes, including empty systems.
+        nstars (int): Number of generating target stars.
+        planet_count (int): Number of planet catalog rows.
+        sha256 (str): SHA-256 checksum of the uncompressed catalog.
+        gzip_sha256 (str): SHA-256 checksum of the compressed catalog.
+        url (str or None):
+            Approved download URL, or None when no automatic download is
+            available.
+    """
 
     total_universes: int
     nstars: int
@@ -67,12 +90,25 @@ _BUNDLED_DEMO_ARCHIVES = {
 
 
 def get_population_preset(catalog):
-    """Return registered metadata or None for a custom path."""
+    """Return registered metadata or None for a custom path.
+
+    Args:
+        catalog (str or pathlib.Path): Preset identifier or custom population path.
+
+    Returns:
+        PopulationPreset or None:
+            Matching registered metadata, or None for a custom path.
+    """
     return POPULATION_PRESETS.get(catalog) if isinstance(catalog, str) else None
 
 
 def _verify(path, expected):
-    """Reject a file whose SHA-256 differs from the pinned checksum."""
+    """Reject a file whose SHA-256 differs from the pinned checksum.
+
+    Args:
+        path (str or pathlib.Path): Population file to verify.
+        expected (str): Expected SHA-256 digest.
+    """
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -82,7 +118,16 @@ def _verify(path, expected):
 
 
 def preset_catalog_path(catalog, downloadsdir=None):
-    """Return the content-addressed location of a predefined catalog."""
+    """Return the content-addressed location of a predefined catalog.
+
+    Args:
+        catalog (str): Registered population preset identifier.
+        downloadsdir (str or pathlib.Path or None, optional):
+            EXOSIMS download directory override. Defaults to None.
+
+    Returns:
+        pathlib.Path: Content-addressed location of the uncompressed catalog.
+    """
     return (
         Path(get_downloads_dir(downloadsdir)).resolve()
         / "LIFE"

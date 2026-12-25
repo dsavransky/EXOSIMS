@@ -99,7 +99,14 @@ def fixed_rates(prepared, coordinates, stopped):
 
 
 def _rate_digest(rates):
-    """Hash the contiguous numerical payload."""
+    """Hash the contiguous numerical payload.
+
+    Args:
+        rates (numpy.ndarray): Numerical rate matrix.
+
+    Returns:
+        str: SHA-256 digest of the contiguous array bytes.
+    """
     return hashlib.sha256(np.ascontiguousarray(rates).view(np.uint8)).hexdigest()
 
 
@@ -120,7 +127,14 @@ class LiveTemporalRateCache:
 
     @staticmethod
     def fingerprint(inputs):
-        """Identify a physical calculation and its exact epoch grid."""
+        """Identify a physical calculation and its exact epoch grid.
+
+        Args:
+            inputs (dict): JSON-compatible physical settings and epoch grid.
+
+        Returns:
+            str: SHA-256 identity of the temporal computation.
+        """
         payload = json.dumps(
             inputs, sort_keys=True, separators=(",", ":"), allow_nan=False
         )
@@ -128,7 +142,12 @@ class LiveTemporalRateCache:
 
     @staticmethod
     def validate(rates, shape):
-        """Reject incompatible or invalid information arrays."""
+        """Reject incompatible or invalid information arrays.
+
+        Args:
+            rates (numpy.ndarray): Squared-SNR rate matrix to validate.
+            shape (tuple): Expected array dimensions.
+        """
         if (
             rates.shape != shape
             or rates.dtype != np.dtype("float64")
@@ -137,7 +156,16 @@ class LiveTemporalRateCache:
             raise ValueError("Invalid LIFE live temporal rate matrix.")
 
     def load(self, key, shape):
-        """Load a verified entry, or return None for an absent entry."""
+        """Load a verified entry, or return None for an absent entry.
+
+        Args:
+            key (str): Temporal calculation fingerprint.
+            shape (tuple): Expected rate array dimensions.
+
+        Returns:
+            numpy.ndarray or None:
+                Verified rate matrix, or None if the entry does not exist.
+        """
         path = self.directory / f"{key}.npz"
         if not path.exists():
             return None
@@ -151,7 +179,16 @@ class LiveTemporalRateCache:
         return rates
 
     def store(self, key, rates, shape):
-        """Publish all nodes of one completed target in a single atomic file."""
+        """Publish all nodes of one completed target in a single atomic file.
+
+        Args:
+            key (str): Temporal calculation fingerprint.
+            rates (numpy.ndarray): Per-planet squared-SNR rates at the temporal nodes.
+            shape (tuple): Expected rate array dimensions.
+
+        Returns:
+            numpy.ndarray: Validated rate matrix from the published or existing entry.
+        """
         self.validate(rates, shape)
         path = self.directory / f"{key}.npz"
         existing = self.load(key, shape)
@@ -186,7 +223,20 @@ class LiveTemporalRateCache:
 
 
 def _coordinates(survey, star, epochs, grid):
-    """Resolve native ephemerides on the calling thread only."""
+    """Resolve native ephemerides on the calling thread only.
+
+    Args:
+        survey (LIFESurveySimulation):
+            Initialized survey providing observatory and zodiacal geometry.
+        star (int): Target index.
+        epochs (array-like): Requested mission epochs in days.
+        grid (array-like): Native ephemeris interpolation grid in days.
+
+    Returns:
+        list:
+            Pairs of solar-relative ecliptic longitude and latitude quantities, in
+            degrees, for each epoch.
+    """
     obs = survey.Observatory
     previous = obs.has_earth_pos_interp
     try:

@@ -336,6 +336,9 @@ class LIFESurveySimulation(SurveySimulation):
             seed (int or None):
                 Random seed passed to the inherited reset method.
 
+        Returns:
+            None: Resets the inherited survey state.
+
         Raises:
             ValueError:
                 If the next universe is outside the catalog range.
@@ -563,7 +566,11 @@ class LIFESurveySimulation(SurveySimulation):
         )
 
     def run_sim(self):
-        """Run the survey, optionally saving at safe interruption boundaries."""
+        """Run the survey, optionally saving at safe interruption boundaries.
+
+        Returns:
+            None: Mission results are stored in DRM.
+        """
         if self.life_checkpoint_dir is None:
             return self._run_life_survey()
         path = Path(self.life_checkpoint_dir) / "mission.pkl"
@@ -609,6 +616,14 @@ class LIFESurveySimulation(SurveySimulation):
 
         Results are stored in the inherited Design Reference Mission
         (DRM) list using the conventional EXOSIMS detection fields.
+
+        Args:
+            boundary (callable or None, optional):
+                Callback invoked at safe observation boundaries. Defaults to
+                None.
+            stopped (callable or None, optional):
+                Callback reporting whether an interruption was requested.
+                Defaults to None.
 
         Notes:
             Target selection uses independent planning-population

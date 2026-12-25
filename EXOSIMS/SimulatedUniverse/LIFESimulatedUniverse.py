@@ -72,6 +72,8 @@ class LIFESimulatedUniverse(SimulatedUniverse):
             Catalog planet temperatures.
         nu (astropy.units.Quantity):
             True anomalies.
+        ppop_nu (astropy.units.Quantity):
+            Original P-Pop true anomalies in radians.
         ppop_r_orbit (astropy.units.Quantity):
             Original P-Pop orbital radii.
         ppop_ang_sep (astropy.units.Quantity):

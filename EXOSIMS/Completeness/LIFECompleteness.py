@@ -34,18 +34,24 @@ class LIFECompleteness(Completeness):
 
     Args:
         minComp (float):
-            Minimum completeness threshold.
+            Minimum completeness threshold. Defaults to 0.1.
         cachedir (str or None):
             Optional cache directory; None selects the EXOSIMS default.
+            Defaults to None.
         life_detection_cache_dir (str, bool or None):
             Persistent detection-time cache directory. None uses the
             standard EXOSIMS cache directory. False disables persistent
-            caching.
+            caching. Defaults to None.
         life_workers (int or str):
             Positive thread count or "auto". Parallel cache preparation
-            is enabled for DarwinSIM with persistent caching.
+            is enabled for DarwinSIM with persistent caching. Defaults to 1.
         **specs (dict):
             Configuration passed to the inherited EXOSIMS module.
+
+    Attributes:
+        life_workers (int): Resolved number of preparation threads.
+        life_detection_cache_stats (dict):
+            Counts of memory and disk hits, misses, and invalid entries.
     """
 
     _modtype = "Completeness"
@@ -99,7 +105,14 @@ class LIFECompleteness(Completeness):
 
     @staticmethod
     def _resolve_life_workers(value):
-        """Resolve a conservative thread count without new dependencies."""
+        """Resolve a conservative thread count without new dependencies.
+
+        Args:
+            value (int or str): Positive worker count or the string auto.
+
+        Returns:
+            int: Resolved number of worker threads.
+        """
         if isinstance(value, str) and value == "auto":
             # Bound concurrent per-star working sets. This is a conservative
             # CPU-based default, not a measured memory guarantee.
@@ -114,6 +127,12 @@ class LIFECompleteness(Completeness):
         Cache lookup, publication and statistics remain on the calling thread.
         Only cold physical calculations run concurrently. Other background
         models and disabled persistent caching retain the serial path.
+
+        Args:
+            TL (LIFETargetList):
+                Target list defining stellar and reference observation inputs.
+            sInds (array-like): Target indices to prepare.
+            mode (dict): Detection observing mode.
         """
         workers = getattr(self, "life_workers", 1)
         cache = getattr(self, "_life_detection_cache", None)
@@ -175,7 +194,13 @@ class LIFECompleteness(Completeness):
                     )
 
     def _detection_cache_provenance(self):
-        """Record the repository revision without using it as a cache key."""
+        """Record the repository revision without using it as a cache key.
+
+        Returns:
+            dict:
+                Provenance containing the git_revision key, whose value is None when
+                unavailable.
+        """
         if hasattr(self, "_life_cache_provenance"):
             return self._life_cache_provenance
 
@@ -201,7 +226,18 @@ class LIFECompleteness(Completeness):
         return self._life_cache_provenance
 
     def _get_persistent_detection_times(self, TL, sInd, mode):
-        """Return detection times and their physical fingerprint."""
+        """Return detection times and their physical fingerprint.
+
+        Args:
+            TL (LIFETargetList): Target list providing physical reference inputs.
+            sInd (int): Target index.
+            mode (dict): Detection observing mode.
+
+        Returns:
+            tuple:
+                Detection-time Quantity in seconds and the SHA-256 physical
+                fingerprint.
+        """
         cache = self._life_detection_cache
 
         inputs = physical_inputs(self, TL, sInd, mode)
@@ -416,7 +452,17 @@ class LIFECompleteness(Completeness):
 
     @staticmethod
     def detection_statistics(detection_times, observation_time):
-        """Estimate expected detections and at-least-one probability."""
+        """Estimate expected detections and at-least-one probability.
+
+        Args:
+            detection_times (astropy.units.Quantity):
+                Universe-by-planet minimum detection times.
+            observation_time (astropy.units.Quantity):
+                Science exposure against which thresholds are compared.
+
+        Returns:
+            dict: Expected planet count and probability of at least one detection.
+        """
         counts = LIFECompleteness.detection_counts(
             detection_times,
             observation_time,
@@ -428,7 +474,19 @@ class LIFECompleteness(Completeness):
         }
 
     def get_ppop_detection_times(self, TL, sInd, mode):
-        """Return native reference detection times, optionally from disk."""
+        """Return native reference detection times, optionally from disk.
+
+        Args:
+            TL (LIFETargetList):
+                Target list providing reference stellar and observing inputs.
+            sInd (int): Target index.
+            mode (dict): Detection observing mode.
+
+        Returns:
+            astropy.units.Quantity:
+                Universe-by-planet detection times in seconds, with infinity for
+                unreachable planets.
+        """
         if (
             isinstance(sInd, (bool, np.bool_))
             or not isinstance(sInd, (int, np.integer))
@@ -646,6 +704,13 @@ class LIFECompleteness(Completeness):
         intervals, including zero and max_time. Requests outside that horizon
         are rejected rather than extrapolated. This is a runtime study setting,
         not an observing-mode or serialized mission specification.
+
+        Args:
+            max_time (astropy.units.Quantity or None, optional):
+                Positive interpolation horizon; None restores discrete
+                completeness. Defaults to None.
+            n_bins (int, optional):
+                Number of uniform interpolation intervals. Defaults to 400.
         """
         if max_time is None:
             self._continuous_completeness_config = None
@@ -671,6 +736,17 @@ class LIFECompleteness(Completeness):
         Empty and unreachable systems remain in the universe denominator.
         All planets contribute to E; only the earliest threshold in each
         universe contributes to per-target P. No independence assumption.
+
+        Args:
+            detection_times (astropy.units.Quantity):
+                Universe-by-planet detection thresholds.
+            max_seconds (float): Maximum interpolation time in seconds.
+            n_bins (int): Number of uniform interpolation intervals.
+
+        Returns:
+            dict:
+                Expected-count and detection-probability PCHIP interpolators and their
+                derivatives.
         """
         times = np.asarray(detection_times.to_value(u.s), dtype=float)
         if times.ndim != 2 or times.shape[0] == 0:
@@ -1041,6 +1117,33 @@ class LIFECompleteness(Completeness):
         Returns an Astropy Quantity in 1/s, using the same PCHIP probability
         curve as comp_per_intTime. The discrete default has no continuous
         derivative. Mission-time context and scalar overrides remain unsupported.
+
+        Args:
+            intTimes (astropy.units.Quantity):
+                Science integration times for requested targets.
+            TL (LIFETargetList): Target list providing reference observing inputs.
+            sInds (array-like): Target indices.
+            fZ (astropy.units.Quantity):
+                Inherited local zodiacal input; fixed reference conditions are
+                used.
+            JEZ (astropy.units.Quantity):
+                Inherited exozodiacal input; fixed reference conditions are
+                used.
+            WA (astropy.units.Quantity):
+                Inherited working-angle input; fixed reference conditions are
+                used.
+            mode (dict): Detection observing mode.
+            C_b (astropy.units.Quantity or None, optional):
+                Scalar background override; unsupported. Defaults to None.
+            C_sp (astropy.units.Quantity or None, optional):
+                Scalar speckle override; unsupported. Defaults to None.
+            TK (TimeKeeping or None, optional):
+                Mission-time context; unsupported. Defaults to None.
+
+        Returns:
+            astropy.units.Quantity:
+                Derivative of at-least-one probability with respect to exposure, in
+                inverse seconds.
         """
         if getattr(self, "_continuous_completeness_config", None) is None:
             raise NotImplementedError("Configure continuous LIFE completeness first.")

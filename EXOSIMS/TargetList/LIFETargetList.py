@@ -97,6 +97,10 @@ class LIFETargetList(TargetList):
         hasKnownPlanet (numpy.ndarray):
             False-valued flag array in catalog-only mode; no archive query is
             performed.
+        life_reference_context (callable):
+            Provider of reference observing conditions, when configured.
+        system_fbeta (numpy.ndarray):
+            Unit-valued dust inclination factors for the face-on LIFE dust model.
     """
 
     def __init__(
@@ -557,6 +561,13 @@ class LIFETargetList(TargetList):
         HZ coefficients and the luminosity convention follow LIFEsim's
         single_habitable_zone('MS'); modulation factor and reference wavelength
         follow its adjust_bl_to_hz search prescription.
+
+        Args:
+            sInd (int): Target index.
+
+        Returns:
+            astropy.units.Quantity or None:
+                Nulling baseline in meters, or None for fixed geometry.
         """
         cfg = getattr(self, "_life_target_baseline_config", None)
         if cfg is None:

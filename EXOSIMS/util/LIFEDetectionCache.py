@@ -16,7 +16,14 @@ import numpy as np
 
 
 def _json_sha256(payload):
-    """Hash deterministic JSON bytes for both cache schemas."""
+    """Hash deterministic JSON bytes for both cache schemas.
+
+    Args:
+        payload (object): JSON-compatible cache identity data.
+
+    Returns:
+        str: SHA-256 digest of the deterministic JSON encoding.
+    """
     encoded = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), allow_nan=False
     ).encode("utf-8")
@@ -24,7 +31,15 @@ def _json_sha256(payload):
 
 
 class LIFEDetectionCache:
-    """Content-addressed storage of reference detection times in seconds."""
+    """Content-addressed storage of reference detection times in seconds.
+
+    Args:
+        directory (str or pathlib.Path): Persistent detection-time cache directory.
+
+    Attributes:
+        directory (pathlib.Path): Resolved cache directory.
+        SCHEMA_VERSION (int): Version of the static detection-time cache schema.
+    """
 
     SCHEMA_VERSION = 1
 
@@ -94,7 +109,17 @@ class LIFEDetectionCache:
             raise ValueError("Invalid detection-time values.")
 
     def load(self, inputs, n_universes):
-        """Return a read-only memory-mapped matrix, or None."""
+        """Return a read-only memory-mapped matrix, or None.
+
+        Args:
+            inputs (dict):
+                JSON-compatible inputs identifying the requested calculation.
+            n_universes (int): Expected planning universe count.
+
+        Returns:
+            numpy.ndarray or None:
+                Read-only memory-mapped times in seconds, or None if absent.
+        """
         key = self.fingerprint(inputs)
         entry = self.directory / key
 
@@ -138,7 +163,19 @@ class LIFEDetectionCache:
         return matrix
 
     def store(self, inputs, matrix, n_universes, provenance=None):
-        """Publish a validated cache entry atomically."""
+        """Publish a validated cache entry atomically.
+
+        Args:
+            inputs (dict): JSON-compatible calculation identity.
+            matrix (numpy.ndarray): Detection-time matrix in seconds.
+            n_universes (int): Expected planning universe count.
+            provenance (dict or None, optional):
+                Optional metadata recorded separately from the identity.
+                Defaults to None.
+
+        Returns:
+            numpy.ndarray: Verified read-only cached detection times in seconds.
+        """
         key = self.fingerprint(inputs)
         entry = self.directory / key
 
@@ -270,11 +307,25 @@ def temporal_physics_hashes():
 
 
 def _require(condition, message):
+    """Raise a validation error if a cache invariant is violated.
+
+    Args:
+        condition (bool): Condition required for cache validity.
+        message (str): Exception message if the condition fails.
+    """
     if not condition:
         raise ValueError(message)
 
 
 def _json(path):
+    """Read a JSON metadata file.
+
+    Args:
+        path (str or pathlib.Path): Path to a JSON metadata file.
+
+    Returns:
+        object: Decoded JSON content.
+    """
     return json.loads(Path(path).read_text())
 
 
@@ -295,6 +346,17 @@ class TemporalWindow:
     rates: np.ndarray
 
     def _segments(self, start, end):
+        """Interpolate endpoint rates for each intersected time segment.
+
+        Args:
+            start (float): Interval start in mission days.
+            end (float): Interval end in mission days.
+
+        Yields:
+            tuple:
+                Segment start and end in days, followed by nonnegative per-planet
+                squared-SNR rates at the endpoints.
+        """
         _require(
             np.isfinite(start)
             and np.isfinite(end)
@@ -409,6 +471,26 @@ class LIFETemporalDetectionCache:
     An expected config hash is mandatory. This verifies the selected cache,
     not by itself the compatibility of an arbitrary live mission. Schema 1
     is retained for archive inspection; live missions require schema 2.
+
+    Args:
+        directory (str or pathlib.Path):
+            Directory containing the manifest and temporal shards.
+        expected_config_hash (str):
+            Required SHA-256 identity of the expected cache configuration.
+        max_loaded_stars (int, optional):
+            Maximum number of simultaneously loaded star shards. Defaults
+            to 16.
+
+    Attributes:
+        directory (pathlib.Path): Resolved temporal archive directory.
+        max_loaded_stars (int): Capacity of the in-memory shard cache.
+        config_hash (str): Verified manifest configuration hash.
+        provenance (dict): Validated archive provenance.
+        n_universes (int): Number of planning universes.
+        n_stars (int): Number of cached target stars.
+        nodes (int): Number of nodes per temporal window.
+        population_sha256 (str): Planning population checksum.
+        catalog_sha256 (str): Stellar catalog checksum.
     """
 
     def __init__(self, directory, *, expected_config_hash, max_loaded_stars=16):
@@ -536,7 +618,11 @@ class LIFETemporalDetectionCache:
 
     @property
     def star_ids(self):
-        """Return the tuple of cached P-Pop star IDs."""
+        """Return the tuple of cached P-Pop star IDs.
+
+        Returns:
+            tuple: Cached P-Pop stellar identifiers.
+        """
         return tuple(self._index)
 
     def load(self, ppop_star_id, *, name=None):

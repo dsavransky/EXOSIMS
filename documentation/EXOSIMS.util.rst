@@ -248,7 +248,13 @@ EXOSIMS.util.LIFEDetectionCache module
    :members:
    :undoc-members:
    :show-inheritance:
-   :exclude-members: TemporalWindow, TemporalStar
+   :exclude-members: TemporalWindow, TemporalStar, LIFEDetectionCache
+
+.. autoclass:: EXOSIMS.util.LIFEDetectionCache.LIFEDetectionCache
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: SCHEMA_VERSION
 
 .. autoclass:: EXOSIMS.util.LIFEDetectionCache.TemporalWindow
    :members:
@@ -285,6 +291,13 @@ EXOSIMS.util.LIFEPopulationCatalog module
    :members:
    :undoc-members:
    :show-inheritance:
+   :exclude-members: PopulationPreset
+
+.. autoclass:: EXOSIMS.util.LIFEPopulationCatalog.PopulationPreset
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :exclude-members: total_universes, nstars, planet_count, sha256, gzip_sha256, url
 
 EXOSIMS.util.LIFEScheduling module
 ----------------------------------

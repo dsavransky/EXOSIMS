@@ -503,12 +503,19 @@ class TestLIFESurveySimulation(unittest.TestCase):
         }
 
         survey.Completeness = SimpleNamespace(
+            PlanetPopulation=SimpleNamespace(
+                ppop_sha256="a" * 64,
+                get_ppop_star_id=int,
+            ),
             get_ppop_detection_statistics=Mock(
                 side_effect=lambda times, tl, inds, mode: {
                     "expected_detections": (inds + 1) / 4.0,
                     "probability_at_least_one": (inds + 1) / 4.0,
                 }
             ),
+        )
+        survey.SimulatedUniverse = SimpleNamespace(
+            PlanetPopulation=SimpleNamespace(ppop_sha256="b" * 64),
         )
 
         return survey, mode
@@ -1109,8 +1116,6 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         survey.TargetList.Name = np.array(["0", "1", "2", "3"])
 
-        survey.Completeness.PlanetPopulation = SimpleNamespace(get_ppop_star_id=int)
-
         matrices = [
             np.array([[1.0], [np.inf]]) * u.day,
             np.array([[0.5], [np.inf]]) * u.day,
@@ -1208,8 +1213,6 @@ class TestLIFESurveySimulation(unittest.TestCase):
 
         survey.TargetList.Name = np.array(["0", "1", "2", "3"])
 
-        survey.Completeness.PlanetPopulation = SimpleNamespace(get_ppop_star_id=int)
-
         matrices = [
             np.array([[1.0], [np.inf]]) * u.day,
             np.array([[0.5], [np.inf]]) * u.day,
@@ -1303,6 +1306,7 @@ class TestLIFESurveySimulation(unittest.TestCase):
     def test_next_target_selection_bookkeeping(self):
         """Select a target without allocating observation time."""
         survey, mode = self._make_life_scheduler()
+        del survey.SimulatedUniverse
 
         DRM, sInd, intTime, waitTime = survey.next_target(
             None,

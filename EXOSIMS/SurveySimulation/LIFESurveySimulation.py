@@ -1132,6 +1132,14 @@ class LIFESurveySimulation(SurveySimulation):
         if not isinstance(ayo_candidate_limit, int) or ayo_candidate_limit < 1:
             raise ValueError("ayo_candidate_limit must be a positive integer.")
 
+        planning = self.Completeness.PlanetPopulation
+        evaluation = self.SimulatedUniverse.PlanetPopulation
+        if planning is evaluation or planning.ppop_sha256 == evaluation.ppop_sha256:
+            raise ValueError(
+                "LIFE scheduling requires separate planning and evaluation "
+                "P-Pop catalogs."
+            )
+
         TL = self.TargetList
         TK = self.TimeKeeping
         mode = TL.filter_mode

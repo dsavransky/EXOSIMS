@@ -206,8 +206,12 @@ class LIFEPlanetPopulation(PlanetPopulation):
         count = 0
         seen_universes = set()
 
+        digest = hashlib.sha256()
         for row in LIFEPlanetPopulation._read_ppop_rows(
-            path, required=columns, missing_header="Missing first P-Pop header line."
+            path,
+            required=columns,
+            missing_header="Missing first P-Pop header line.",
+            digest=digest,
         ):
             universe_id = int(row["Nuniverse"])
             star_id = int(row["Nstar"])
@@ -267,10 +271,6 @@ class LIFEPlanetPopulation(PlanetPopulation):
         self.ppop_nonempty_universes = len(seen_universes)
         self.ppop_empirical_eta = count / (self.ppop_total_universes * self.ppop_nstars)
 
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
         self.ppop_sha256 = digest.hexdigest()
         if preset is not None and self.ppop_sha256 != preset.sha256:
             raise ValueError("P-Pop population preset SHA-256 mismatch.")
@@ -358,6 +358,7 @@ class LIFEPlanetPopulation(PlanetPopulation):
         *,
         required=None,
         missing_header="P-Pop catalog has no first header.",
+        digest=None,
     ):
         """Read planetary records from a complete P-Pop catalog.
 
@@ -368,6 +369,8 @@ class LIFEPlanetPopulation(PlanetPopulation):
                 Required columns; None requests the full physical catalog.
             missing_header (str):
                 Error message for a missing first header line.
+            digest (hashlib hash object or None):
+                Hash updated with the exact UTF-8 bytes consumed by the parser.
 
         Yields:
             dict:
@@ -403,16 +406,26 @@ class LIFEPlanetPopulation(PlanetPopulation):
 
         path = Path(catalog_path).expanduser()
 
-        with path.open(encoding="utf-8") as stream:
-            if not stream.readline():
+        # Disable newline translation so the UTF-8 round trip preserves the
+        # original bytes, including CRLF and the final newline (if present).
+        with path.open(encoding="utf-8", newline="") as stream:
+
+            def hashed_lines():
+                for line in stream:
+                    if digest is not None:
+                        digest.update(line.encode("utf-8"))
+                    yield line
+
+            lines = hashed_lines()
+            if not next(lines, ""):
                 raise ValueError(missing_header)
 
-            header = stream.readline().rstrip("\r\n\t").split("\t")
+            header = next(lines, "").rstrip("\r\n\t").split("\t")
             missing = required.difference(header)
             if missing:
                 raise ValueError(f"Missing P-Pop columns: {sorted(missing)}")
 
-            for row in csv.DictReader(stream, fieldnames=header, delimiter="\t"):
+            for row in csv.DictReader(lines, fieldnames=header, delimiter="\t"):
                 if row and row["Nuniverse"]:
                     yield row
 
@@ -569,7 +582,10 @@ class LIFEPlanetPopulation(PlanetPopulation):
         if hasattr(self, "_ppop_data"):
             return
 
-        rows = list(self._read_ppop_rows(self.ppop_catalog))
+        digest = hashlib.sha256()
+        rows = list(self._read_ppop_rows(self.ppop_catalog, digest=digest))
+        if digest.hexdigest() != self.ppop_sha256:
+            raise ValueError("P-Pop catalog SHA-256 changed since initialization.")
         universe_ids = np.array(
             [int(row["Nuniverse"]) for row in rows],
             dtype=int,

@@ -103,12 +103,25 @@ class LIFEDetectionCache:
 
         metadata = _json(entry / "metadata.json")
 
-        if metadata["fingerprint"] != key:
+        if not isinstance(metadata, dict):
+            raise ValueError("Invalid cache metadata.")
+        if (
+            type(metadata.get("schema_version")) is not int
+            or metadata["schema_version"] != self.SCHEMA_VERSION
+        ):
+            raise ValueError("Cache schema version mismatch.")
+        if metadata.get("unit") != "s" or metadata.get("dtype") != "float64":
+            raise ValueError("Cache metadata unit or dtype mismatch.")
+        if (
+            metadata.get("fingerprint") != key
+            or "inputs" not in metadata
+            or self.fingerprint(metadata["inputs"]) != key
+        ):
             raise ValueError("Cache fingerprint mismatch.")
 
         path = entry / "times.npy"
 
-        if self.sha256_file(path) != metadata["matrix_sha256"]:
+        if self.sha256_file(path) != metadata.get("matrix_sha256"):
             raise ValueError("Cache matrix checksum mismatch.")
 
         matrix = np.load(
@@ -119,7 +132,7 @@ class LIFEDetectionCache:
 
         self.validate(matrix, n_universes)
 
-        if list(matrix.shape) != metadata["shape"]:
+        if list(matrix.shape) != metadata.get("shape"):
             raise ValueError("Cache matrix shape mismatch.")
 
         return matrix

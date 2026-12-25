@@ -669,10 +669,13 @@ def allocate_windowed_greedy(
             i = order[pos]
             w = windows[i]
             starts = np.minimum(w[:, 1], suffix[pos + 1]) - multiplier * allocation[i]
-            valid = np.flatnonzero(starts >= np.maximum(w[:, 0], overhead))
+            # Backward subtraction can lose a few ULPs relative to the
+            # strictly feasible forward witness at a saturated boundary.
+            tolerance = 16 * np.finfo(float).eps * max(1.0, budget)
+            valid = np.flatnonzero(starts >= np.maximum(w[:, 0], overhead) - tolerance)
             if not valid.size:
                 raise RuntimeError("Invalid suffix of schedule witness.")
-            suffix[pos] = starts[valid[-1]] - overhead
+            suffix[pos] = max(visits[pos].departure, starts[valid[-1]] - overhead)
         positions = {i: pos for pos, i in enumerate(order)}
         used = multiplier * np.sum(allocation) + overhead * len(order)
         remaining = budget - used

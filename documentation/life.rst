@@ -84,8 +84,10 @@ is not the number of simulations automatically executed.
 
 The top-level ``ppop_catalog`` identifies the evaluation population.
 The ``ppop_catalog`` entry inside ``completeness_specs`` identifies the
-independent planning population. Keep these populations separate if
-evaluating a planning method on held-out systems.
+independent planning population. Automatic scheduling requires separate
+planning and evaluation catalogs and rejects identical SHA-256 fingerprints.
+Distinct fingerprints do not guarantee statistically independent populations;
+researchers must ensure that the generated systems do not overlap.
 
 The demo specifies the preset identifiers
 ``LTC4_demo_evaluation`` and ``LTC4_demo_planning``. The resolver

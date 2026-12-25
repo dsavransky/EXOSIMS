@@ -1,14 +1,20 @@
 """Atomic, trusted-local LIFE mission checkpoints."""
 
 import hashlib
+from importlib.metadata import version
 import json
 import os
 from pathlib import Path
 import pickle
 import random
+import sys
 import tempfile
 
+import astropy.units as u
 import numpy as np
+
+from EXOSIMS.util.LIFEDetectionCache import LIFEDetectionCache
+from EXOSIMS.util.LIFEDetectionFingerprint import canonical
 
 SURVEY_FIELDS = (
     "DRM",
@@ -39,9 +45,36 @@ def fingerprint(survey, specs):
     digest.update(str(survey.SimulatedUniverse._outspec["ppop_universe_id"]).encode())
     digest.update(str(survey.seed).encode())
     tl = survey.TargetList
-    digest.update(json.dumps(tl.Name.tolist()).encode())
-    for values in (tl.MsTrue, tl.MsEst, tl.dist):
-        digest.update(np.asarray(values.value).tobytes())
+    coords = tl.coords.icrs
+    catalog = {
+        "sha256": tl.StarCatalog._outspec.get("catalog_sha256"),
+        "names": tl.Name,
+        "mass_true": tl.MsTrue,
+        "mass_estimated": tl.MsEst,
+        "distance": tl.dist,
+        "temperature": tl.Teff,
+        "radius": tl.radius,
+        "diameter": tl.diameter,
+        "luminosity": tl.L,
+        "ra": coords.ra.to(u.rad),
+        "dec": coords.dec.to(u.rad),
+    }
+    digest.update(json.dumps(canonical(catalog), sort_keys=True).encode())
+    observatory = survey.Observatory
+    external = {"jpl_ephemeris": None, "jwst_local_zodi": None}
+    if observatory.havejplephem:
+        external["jpl_ephemeris"] = LIFEDetectionCache.sha256_file(observatory.spkpath)
+    if tl.filter_mode.get("LIFE_local_zodi_model") == "jwst":
+        external["jwst_local_zodi"] = LIFEDetectionCache.sha256_file(
+            survey.ZodiacalLight.jwst_local_zodi_path
+        )
+    digest.update(json.dumps(external, sort_keys=True).encode())
+    dependencies = {
+        name: version(name)
+        for name in ("numpy", "scipy", "astropy", "synphot", "ortools", "jplephem")
+    }
+    dependencies["python"] = list(sys.version_info[:3])
+    digest.update(json.dumps(dependencies, sort_keys=True).encode())
     root = Path(__file__).resolve().parents[1]
     for path in sorted(root.rglob("*.py")):
         digest.update(str(path.relative_to(root)).encode())

@@ -203,21 +203,29 @@ class LIFESurveySimulation(SurveySimulation):
         if life_checkpoint_dir is not None and (
             life_scheduler is None or "seed" not in specs
         ):
-            raise ValueError("Checkpointing requires a JSON scheduler and explicit seed.")
+            raise ValueError(
+                "Checkpointing requires a JSON scheduler and explicit seed."
+            )
         self.life_checkpoint_dir = (
             None if life_checkpoint_dir is None else str(life_checkpoint_dir)
         )
         self.life_resume = life_resume
-        self._life_checkpoint_specs = deepcopy({
-            **{k: v for k, v in specs.items() if k != "logger"},
-            **parent,
-            "life_scheduler": life_scheduler,
-            "life_objective": life_objective,
-            "life_linearj_revisits": self.life_linearj_revisits,
-            "life_mgg_top3": self.life_mgg_top3,
-            "life_temporal_cache_dir": self.life_temporal_cache_dir,
-            "life_temporal_cache_config_hash": self.life_temporal_cache_config_hash,
-        }) if life_checkpoint_dir is not None else None
+        self._life_checkpoint_specs = (
+            deepcopy(
+                {
+                    **{k: v for k, v in specs.items() if k != "logger"},
+                    **parent,
+                    "life_scheduler": life_scheduler,
+                    "life_objective": life_objective,
+                    "life_linearj_revisits": self.life_linearj_revisits,
+                    "life_mgg_top3": self.life_mgg_top3,
+                    "life_temporal_cache_dir": self.life_temporal_cache_dir,
+                    "life_temporal_cache_config_hash": self.life_temporal_cache_config_hash,
+                }
+            )
+            if life_checkpoint_dir is not None
+            else None
+        )
         self._life_scheduling_config = None
         self._life_snr_squared = None
         self._life_last_visit_snr = None

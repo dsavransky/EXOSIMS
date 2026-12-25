@@ -10,11 +10,18 @@ import tempfile
 
 import numpy as np
 
-
 SURVEY_FIELDS = (
-    "DRM", "starVisits", "lastObsTimes", "propagTimes", "lastDetected",
-    "starRevisit", "_life_snr_squared", "_life_last_visit_snr",
-    "koMaps", "koTimes", "koTimes_mjd",
+    "DRM",
+    "starVisits",
+    "lastObsTimes",
+    "propagTimes",
+    "lastDetected",
+    "starRevisit",
+    "_life_snr_squared",
+    "_life_last_visit_snr",
+    "koMaps",
+    "koTimes",
+    "koTimes_mjd",
 )
 ORBIT_FIELDS = ("r", "v", "d", "s", "WA", "nu", "planet_sky_positions")
 TIME_FIELDS = ("currentTimeNorm", "currentTimeAbs", "exoplanetObsTime", "OBnumber")
@@ -50,11 +57,15 @@ def save(path, survey, identity, complete=False):
         "identity": identity,
         "complete": complete,
         "survey": {name: getattr(survey, name) for name in SURVEY_FIELDS},
-        "orbit": {name: getattr(survey.SimulatedUniverse, name) for name in ORBIT_FIELDS},
-        "time": {name: getattr(survey.TimeKeeping, name) for name in TIME_FIELDS},
-        "config": None if config is None else {
-            key: value for key, value in config.items() if key != "mode"
+        "orbit": {
+            name: getattr(survey.SimulatedUniverse, name) for name in ORBIT_FIELDS
         },
+        "time": {name: getattr(survey.TimeKeeping, name) for name in TIME_FIELDS},
+        "config": (
+            None
+            if config is None
+            else {key: value for key, value in config.items() if key != "mode"}
+        ),
         "numpy_random": np.random.get_state(),
         "python_random": random.getstate(),
     }

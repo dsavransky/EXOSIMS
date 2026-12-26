@@ -910,6 +910,14 @@ class Observatory(object):
                     Absolute MJD mission times from start to end in steps of 1 d
 
         """
+        # global times when keepout is checked for all stars
+        koTimes = np.arange(
+            missionStart.value, missionFinishAbs.value, self.ko_dtStep.value
+        )
+        koTimes = Time(
+            koTimes, format="mjd", scale="tai"
+        )  # scale must be tai to account for leap seconds
+
         # generating hash name
         filename = "koMap_"
         atts = ["koAngles_SolarPanel", "ko_dtStep"]
@@ -924,17 +932,14 @@ class Observatory(object):
         # TODO: is this needed?
         # extstr += '%s: ' % 'Name' + TL.StarCatalog.__class__.__name__ + ' '
         extstr += "%s: " % "nStars" + str(getattr(TL, "nStars")) + " "
-        ext = hashlib.md5(extstr.encode("utf-8")).hexdigest()
+        # Include the sampled orbit so changes in phase, epoch or orbit data
+        # are covered even when a subclass uses different input parameters.
+        extstr += f"observatory: {type(self).__module__}.{type(self).__qualname__} "
+        key = hashlib.md5(extstr.encode("utf-8"))
+        key.update(self.orbit(koTimes).to_value(u.AU).tobytes())
+        ext = key.hexdigest()
         filename += ext
         koPath = os.path.join(self.cachedir, filename + ".komap")
-
-        # global times when keepout is checked for all stars
-        koTimes = np.arange(
-            missionStart.value, missionFinishAbs.value, self.ko_dtStep.value
-        )
-        koTimes = Time(
-            koTimes, format="mjd", scale="tai"
-        )  # scale must be tai to account for leap seconds
 
         if os.path.exists(koPath):
             # keepout map already exists for parameters

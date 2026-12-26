@@ -10,6 +10,10 @@ Michael Turmon, JPL, Feb. 2016
 """
 
 import unittest
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+from EXOSIMS.Observatory.ObservatoryL2Halo import ObservatoryL2Halo
 from EXOSIMS.Prototypes.Observatory import Observatory
 from EXOSIMS.util.get_dirs import get_downloads_dir
 import os
@@ -86,6 +90,28 @@ class TestObservatoryMethods(unittest.TestCase):
         self.assertTrue(np.all(kogood))
         self.assertEqual(kogood.shape[0], nSystems)
         self.assertEqual(kogood.shape[1], star_catalog.nStars)
+
+    def test_keepout_cache_depends_on_orbit(self):
+        """Reuse a map only for the same observatory and orbit."""
+        with TemporaryDirectory() as cachedir:
+            obs = Observatory(forceStaticEphem=True, cachedir=cachedir)
+            halo = ObservatoryL2Halo(forceStaticEphem=True, cachedir=cachedir)
+            targets = SimpleNamespace(Name=["A"], nStars=1)
+            start = Time(60000, format="mjd", scale="tai")
+            end = start + 3 * u.d
+            args = (targets, start, end, np.zeros((1, 4, 2)))
+            with patch.object(obs, "keepout", return_value=np.ones((1, 1, 3))):
+                obs.generate_koMap(*args)
+            with patch.object(
+                halo, "keepout", return_value=np.zeros((1, 1, 3))
+            ) as calc:
+                first, _ = halo.generate_koMap(*args)
+                self.assertFalse(first.any())
+                halo.generate_koMap(*args)
+                self.assertEqual(calc.call_count, 1)
+                halo.equinox += 1 * u.d
+                halo.generate_koMap(*args)
+                self.assertEqual(calc.call_count, 2)
 
     def test_cent(self):
         r"""Test cent method.

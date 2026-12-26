@@ -14,6 +14,7 @@ from EXOSIMS.Prototypes.Observatory import Observatory
 from EXOSIMS.util.get_dirs import get_downloads_dir
 import os
 import urllib
+import tempfile
 import numpy as np
 import astropy.units as u
 from astropy.time import Time
@@ -220,6 +221,42 @@ class TestObservatoryMethods(unittest.TestCase):
                     delta=0.1,
                 )
         kernel.close()
+
+    def test_keplerplanet_multiple_times(self):
+        """Batched static positions agree with the scalar orbit at each time."""
+        times = Time([60000, 60001.8, 60000.9], format="mjd", scale="tdb")
+        for body in ("Earth", "Mars"):
+            for eclip in (False, True):
+                with self.subTest(body=body, eclip=eclip):
+                    actual = self.fixture.keplerplanet(times, body, eclip=eclip)
+                    expected = [
+                        self.fixture.keplerplanet(t, body, eclip=eclip)[0].to_value(
+                            u.AU
+                        )
+                        for t in times
+                    ]
+                    np.testing.assert_allclose(
+                        actual.to_value(u.AU), expected, rtol=0, atol=1e-12
+                    )
+
+    def test_static_earth_interpolator(self):
+        """Do not reuse Earth positions cached before the vectorization fix."""
+        obs = self.fixture
+        times = Time([60000, 60001, 60002], format="mjd")
+        with tempfile.TemporaryDirectory() as cachedir:
+            obs.cachedir = cachedir
+            for frame in ("equat", "eclip"):
+                name = f"Earth_positions_{frame}_{times[0].mjd}_{times[-1].mjd}_1.npy"
+                np.save(os.path.join(obs.cachedir, name), np.zeros((3, 3)))
+            obs.generate_Earth_interpolator(times[0], times[-1], 1)
+            for eclip in (False, True):
+                expected = obs.keplerplanet(times, "Earth", eclip=eclip)
+                np.testing.assert_allclose(
+                    obs.get_Earth_position(times.mjd, eclip=eclip),
+                    expected.to_value(u.AU),
+                    rtol=0,
+                    atol=1e-12,
+                )
 
     def test_rot(self):
         r"""Test the rotation matrix generator.

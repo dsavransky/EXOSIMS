@@ -1315,10 +1315,13 @@ class Observatory(object):
 
         times = Time(np.arange(startTime.mjd, endTime.mjd + dt, dt), format="mjd")
         times_mjd = times.to_value("mjd")
+        # Older caches could reuse the first static anomaly for every date.
+        # Keep static and JPL positions separate when rebuilding them.
+        source = "jpl" if self.havejplephem else "static"
         # Get the Earth position in heliocentric ecliptic frame
         earth_pos_eclip_path = Path(
             self.cachedir,
-            f"Earth_positions_eclip_{startTime.mjd}_{endTime.mjd}_{dt}.npy",
+            f"Earth_positions_eclip_{source}_{startTime.mjd}_{endTime.mjd}_{dt}.npy",
         )
         if earth_pos_eclip_path.exists():
             earth_pos_eclip = np.load(earth_pos_eclip_path)
@@ -1335,7 +1338,7 @@ class Observatory(object):
         # Get the Earth position in heliocentric equatorial frame
         earth_pos_equat_path = Path(
             self.cachedir,
-            f"Earth_positions_equat_{startTime.mjd}_{endTime.mjd}_{dt}.npy",
+            f"Earth_positions_equat_{source}_{startTime.mjd}_{endTime.mjd}_{dt}.npy",
         )
         if earth_pos_equat_path.exists():
             earth_pos_equat = np.load(earth_pos_equat_path)
@@ -1430,7 +1433,7 @@ class Observatory(object):
         M = (lM - w) % (2.0 * np.pi)
         wp = (w - O) % (2.0 * np.pi)
         # find eccentric anomaly
-        E = eccanom(M, e)[0]
+        E = eccanom(M, e)
         # find true anomaly
         nu = np.arctan2(np.sin(E) * np.sqrt(1.0 - e**2.0), np.cos(E) - e)
         # find semiparameter

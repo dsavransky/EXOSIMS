@@ -1410,7 +1410,10 @@ class Observatory(object):
         # Moon positions based on Earth positions
         if bodyname == "Moon":
             r_Earth = self.keplerplanet(currentTime, "Earth")
-            return r_Earth + self.moon_earth(currentTime)
+            r_Moon = r_Earth + self.moon_earth(currentTime)
+            if eclip:
+                return self.equat2eclip(r_Moon, currentTime)
+            return r_Moon
 
         assert bodyname in self.planets, "%s is not a recognized body name." % (
             bodyname

@@ -137,6 +137,22 @@ class TestObservatoryMethods(unittest.TestCase):
                 moon[coord].value, moon_ref[coord] * r_earth, places=1
             )
 
+    def test_static_moon_ecliptic(self):
+        """Static lunar positions round-trip between the requested frames."""
+        obs = self.fixture
+        times = Time([60000, 60001, 60002], format="mjd", scale="tdb")
+        for t in (times[0], times):
+            with self.subTest(size=t.size):
+                equat = obs.solarSystem_body_position(t, "Moon")
+                eclip = obs.solarSystem_body_position(t, "Moon", eclip=True)
+                self.assertEqual(eclip.shape, (t.size, 3))
+                np.testing.assert_allclose(
+                    obs.eclip2equat(eclip, t).to_value(u.AU),
+                    equat.to_value(u.AU),
+                    rtol=0,
+                    atol=1e-12,
+                )
+
     def test_keplerplanet(self):
         r"""Test keplerplanet method.
 

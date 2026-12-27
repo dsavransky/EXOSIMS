@@ -492,6 +492,10 @@ class linearJScheduler_DDPC(linearJScheduler):
                 intTime = self.calc_targ_intTime(
                     np.array([sInd]), startTimes[sInd], det_mode
                 )[0]
+                if intTime > maxIntTime:
+                    # Only the original band passed the integration time limit.
+                    det_mode = copy.deepcopy(modes[0])
+                    intTime = intTimes[sInd]
             else:
                 intTime = intTimes[sInd]
 

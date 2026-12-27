@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+from functools import cache
+
 import numpy as np
 import pandas
 import astropy.units as u
@@ -8,20 +10,57 @@ from astroquery.simbad import Simbad
 from astroquery.vizier import Vizier
 from pyvo.dal.exceptions import DALServiceError
 
-v = Vizier(columns=["B-V", "Hpmag"], catalog="I/311/hip2")
-simbad = Simbad()
-try:
-    simbad.add_votable_fields(
-        "pmra", "pmdec", "plx_value", "rvz_radvel", "V", "B", "sp_type"
+HIP_CATALOG = "I/239/hip_main"
+
+
+@cache
+def _get_clients():
+    """Configure the catalog services on first use, including the CfA fallback.
+
+    Returns:
+        tuple: The configured SIMBAD and VizieR clients.
+    """
+    simbad = Simbad()
+    vizier = Vizier(columns=["HIP", "Vmag", "B-V"], catalog=HIP_CATALOG, row_limit=-1)
+    fields = ("pmra", "pmdec", "plx_value", "rvz_radvel", "V", "B", "sp_type")
+    try:
+        simbad.add_votable_fields(*fields)
+    except DALServiceError:
+        print("Simbad server unreachable. Attempting CfA fallback.")
+        simbad.server = "simbad.harvard.edu"
+        simbad.add_votable_fields(*fields)
+        vizier.VIZIER_SERVER = "vizier.cfa.harvard.edu"
+    return simbad, vizier
+
+
+def _fill_missing_photometry(stars, vizier):
+    """Fill missing Johnson magnitudes in place, matching by Hipparcos ID.
+
+    Args:
+        stars (pandas.DataFrame): SIMBAD results with user IDs and B and V bands.
+        vizier (VizierClass): VizieR client for the Hipparcos main catalog.
+    """
+    missing = stars["B"].isna() | stars["V"].isna()
+    if not missing.any():
+        return
+
+    ids = (
+        stars.loc[missing, "user_specified_id"]
+        .str.extract(r"^\s*HIP\s*(\d+)\s*$", expand=False)
+        .dropna()
     )
-except DALServiceError:
-    # try fallback
-    print("Simbad server unreachable. Attempting CfA fallback.")
-    simbad.server = "simbad.harvard.edu"
-    simbad.add_votable_fields(
-        "pmra", "pmdec", "plx_value", "rvz_radvel", "V", "B", "sp_type"
-    )
-    v.VIZIER_SERVER = "vizier.cfa.harvard.edu"
+    if ids.empty:
+        return
+
+    # I/311/hip2 has Hipparcos Hp, which is a different passband from Johnson V.
+    result = vizier.query_constraints(HIP=",".join(ids.unique()))
+    if not result:
+        return
+
+    hip = result[HIP_CATALOG].to_pandas().set_index("HIP")
+    ids = ids.astype(int)
+    stars["V"] = stars["V"].fillna(ids.map(hip["Vmag"]))
+    stars["B"] = stars["B"].fillna(stars["V"] + ids.map(hip["B-V"]))
 
 
 class HIPfromSimbad(StarCatalog):
@@ -69,6 +108,7 @@ class HIPfromSimbad(StarCatalog):
             )
 
         StarCatalog.__init__(self, ntargs=len(HIP_names), **specs)
+        simbad, vizier = _get_clients()
         try:
             simbad_query = simbad.query_objects(HIP_names)
         except:  # noqa
@@ -80,22 +120,7 @@ class HIPfromSimbad(StarCatalog):
             simbad_list["user_specified_id"].str.strip().values == np.array(HIP_names)
         ), "Simbad query returned unexpected number of objects."
 
-        # fill in photometry
-        missing_photom = simbad_list.loc[
-            (simbad_list["B"].isna() | simbad_list["V"].isna())
-        ]
-        if len(missing_photom) > 0:
-            for j, row in missing_photom.iterrows():
-                try:
-                    result = v.query_object(row["main_id"])["I/311/hip2"]
-                    simbad_list.loc[simbad_list["main_id"] == row.main_id, "V"] = (
-                        result["Hpmag"].data.data[0]
-                    )
-                    simbad_list.loc[simbad_list["main_id"] == row.main_id, "B"] = (
-                        result["Hpmag"].data.data[0] + result["B-V"].data.data[0]
-                    )
-                except TypeError:
-                    self.vprint(f"Vizier query failed for {row.user_specified_id}")
+        _fill_missing_photometry(simbad_list, vizier)
 
         # Distance and coordinates
         dist = Distance(

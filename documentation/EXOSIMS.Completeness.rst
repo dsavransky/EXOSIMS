@@ -40,3 +40,11 @@ EXOSIMS.Completeness.SubtypeCompleteness module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.Completeness.LIFECompleteness module
+--------------------------------------------
+
+.. automodule:: EXOSIMS.Completeness.LIFECompleteness
+   :members:
+   :undoc-members:
+   :show-inheritance:

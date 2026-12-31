@@ -16,6 +16,8 @@ recursive-include EXOSIMS/Scripts *.json
 include EXOSIMS/Scripts/sampleOB.csv
 recursive-include EXOSIMS/PlanetPopulation *Occ_Radius.csv
 recursive-include EXOSIMS/PlanetPopulation *.votable
+include EXOSIMS/PlanetPopulation/LTC4_demo/planning_population.txt.gz
+include EXOSIMS/PlanetPopulation/LTC4_demo/evaluation_population.txt.gz
 recursive-include EXOSIMS/ZodiacalLight *.fits
 include EXOSIMS/ZodiacalLight/Leinert98_table17.txt
 include EXOSIMS/BackgroundSources/stellar_cnts.txt

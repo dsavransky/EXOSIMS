@@ -32,3 +32,11 @@ EXOSIMS.OpticalSystem.Nemati\_2019 module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.OpticalSystem.LIFEOpticalSystem module
+----------------------------------------------
+
+.. automodule:: EXOSIMS.OpticalSystem.LIFEOpticalSystem
+   :members:
+   :undoc-members:
+   :show-inheritance:

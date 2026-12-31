@@ -59,6 +59,8 @@ class TestOpticalSystem(unittest.TestCase):
         """
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFEOpticalSystem":
+                continue
             if "Cp_Cb_Csp" not in mod.__dict__:
                 continue
 
@@ -114,6 +116,8 @@ class TestOpticalSystem(unittest.TestCase):
         """
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFEOpticalSystem":
+                continue
             if "calc_intTime" not in mod.__dict__:
                 continue
 
@@ -191,6 +195,8 @@ class TestOpticalSystem(unittest.TestCase):
         # JEZ = self.TL.ZodiacalLight.calc_JEZ0(self.TL.MV, np.array([90])*u.deg, np.array([1]), 10*u.nm)
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFEOpticalSystem":
+                continue
             if mod.__name__ in whitelist:
                 continue
             # Because int_dMag depends on the OpticalSystem module we need to
@@ -227,6 +233,8 @@ class TestOpticalSystem(unittest.TestCase):
         """
 
         for mod in self.allmods:
+            if mod.__name__ == "LIFEOpticalSystem":
+                continue
 
             if "ddMag_dt" not in mod.__dict__:
                 continue

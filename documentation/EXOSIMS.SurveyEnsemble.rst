@@ -16,3 +16,11 @@ EXOSIMS.SurveyEnsemble.IPClusterEnsemble module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.SurveyEnsemble.LIFESurveyEnsemble module
+------------------------------------------------
+
+.. automodule:: EXOSIMS.SurveyEnsemble.LIFESurveyEnsemble
+   :members:
+   :undoc-members:
+   :show-inheritance:

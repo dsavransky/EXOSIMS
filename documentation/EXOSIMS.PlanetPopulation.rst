@@ -136,3 +136,11 @@ EXOSIMS.PlanetPopulation.SolarSystem module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.PlanetPopulation.LIFEPlanetPopulation module
+----------------------------------------------------
+
+.. automodule:: EXOSIMS.PlanetPopulation.LIFEPlanetPopulation
+   :members:
+   :undoc-members:
+   :show-inheritance:

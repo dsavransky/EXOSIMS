@@ -64,3 +64,11 @@ EXOSIMS.Observatory.WFIRSTObservatoryL2 module
    :members:
    :undoc-members:
    :show-inheritance:
+
+EXOSIMS.Observatory.LIFEObservatory module
+------------------------------------------
+
+.. automodule:: EXOSIMS.Observatory.LIFEObservatory
+   :members:
+   :undoc-members:
+   :show-inheritance:

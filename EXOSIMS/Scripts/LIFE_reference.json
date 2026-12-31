@@ -1,0 +1,109 @@
+{
+  "modules": {
+    "PlanetPopulation": "LIFEPlanetPopulation",
+    "StarCatalog": "LIFEStarCatalog",
+    "OpticalSystem": "LIFEOpticalSystem",
+    "ZodiacalLight": "LIFEZodiacalLight",
+    "BackgroundSources": " ",
+    "PlanetPhysicalModel": "LIFEPlanetPhysicalModel",
+    "Observatory": "LIFEObservatory",
+    "TimeKeeping": " ",
+    "PostProcessing": " ",
+    "Completeness": "LIFECompleteness",
+    "TargetList": "LIFETargetList",
+    "SimulatedUniverse": "LIFESimulatedUniverse",
+    "SurveySimulation": "LIFESurveySimulation",
+    "SurveyEnsemble": "LIFESurveyEnsemble"
+  },
+  "scienceInstruments": [
+    {
+      "name": "LIFE-spectrometer",
+      "Rs": 33.333333333333336,
+      "QE": 0.7,
+      "optics": 0.05,
+      "idark": 0.0,
+      "sread": 0.0
+    }
+  ],
+  "starlightSuppressionSystems": [
+    {
+      "name": "nuller",
+      "lam": 10000,
+      "optics": 1.0,
+      "ohTime": 0.2,
+      "koAngles_Sun": [95.0, 135.0]
+    }
+  ],
+  "observingModes": [
+    {
+      "instName": "LIFE-spectrometer",
+      "systName": "nuller",
+      "detectionMode": true,
+      "SNR": 7.0,
+      "LIFE_lambda_min": 4000.0,
+      "LIFE_lambda_max": 18500.0,
+      "LIFE_background_method": "fourier",
+      "LIFE_exozodi_method": "thin_rings",
+      "LIFE_local_zodi_method": "analytic",
+      "LIFE_fov_boundary": "circle",
+      "LIFE_fov_taper": "none",
+      "LIFE_local_zodi_model": "darwinsim",
+      "LIFE_exozodi_samples": 256,
+      "timeMultiplier": 1.5
+    }
+  ],
+  "ppop_catalog": "LTC4_reference_evaluation",
+  "ppop_universe_id": 0,
+  "life_workers": "auto",
+  "completeness_specs": {
+    "ppop_catalog": "LTC4_reference_planning",
+    "verbose": false
+  },
+  "catalog_only": false,
+  "fillPhotometry": false,
+  "fillMissingBandMags": false,
+  "filterBinaries": false,
+  "getKnownPlanets": false,
+  "skipSaturationCalcs": true,
+  "scaleWAdMag": false,
+  "optional_filters": {},
+  "pupilDiam": 4.0,
+  "obscurFac": 0.0,
+  "int_dMag": 16.0,
+  "int_WA": 0.1,
+  "intCutoff": 100.0,
+  "minComp": 0.1,
+  "nulling_baseline": 14.5,
+  "baseline_ratio": 6.0,
+  "nulling_baseline_range": [10.0, 100.0],
+  "imaging_baseline_range": null,
+  "life_reference_observation": {
+    "rotation_samples": 360,
+    "temperature_K": 288.0,
+    "position_angle_deg": 0.0,
+    "nEZ": 3.0,
+    "local_zodi_longitude_deg": 135.0,
+    "detector_pixels_per_output": 1.0,
+    "baseline_policy": "lifesim_ms_hz"
+  },
+  "verbose": true,
+  "forceStaticEphem": false,
+  "missionStart": 60634.0,
+  "missionLife": 1.0,
+  "missionPortion": 1.0,
+  "ko_dtStep": 0.5,
+  "nokoMap": false,
+  "nofZ": false,
+  "seed": 42,
+  "nopar": true,
+  "checkInputs": true,
+  "ntFlux": 4,
+  "settlingTime": 0.1,
+  "defaultAddExoplanetObsTime": true,
+  "nVisitsMax": 1,
+  "revisit_wait": 91.25,
+  "life_checkpoint_dir": null,
+  "life_resume": false,
+  "life_scheduler": "mgg",
+  "life_objective": "E"
+}
